@@ -27,13 +27,6 @@ import API from "../api/api";
 import { useAuth } from "../context/auth.context";
 import PageHeader from "../layout/PageHeader";
 
-const padDatePart = (value) => String(value).padStart(2, "0");
-
-const getTodayInputDate = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${padDatePart(now.getMonth() + 1)}-${padDatePart(now.getDate())}`;
-};
-
 const normalizeLogDateKey = (value) => {
   if (!value) return "";
 
@@ -55,8 +48,6 @@ const normalizeLogDateKey = (value) => {
 
   return text;
 };
-
-const getTodayLogDateKey = () => normalizeLogDateKey(getTodayInputDate());
 
 const normalizeOwnerToken = (value) => String(value || "").trim().toLowerCase();
 
@@ -92,7 +83,7 @@ const defaultForm = {
   Type: "Financial Expenses",
   Amount: "",
   Invoice: "",
-  LogDate: getTodayInputDate(),
+  LogDate: "",
   Docs: "",
   TechnicianId: "",
   TechnicianName: ""
@@ -115,7 +106,7 @@ const formatDisplayAmount = (value) => {
 };
 
 const normalizeDateForInput = (value) => {
-  if (!value) return getTodayInputDate();
+  if (!value) return "";
 
   if (/^\d{4}-\d{2}-\d{2}$/.test(String(value))) {
     return String(value);
@@ -132,16 +123,18 @@ const normalizeDateForInput = (value) => {
     return parsed.toISOString().split("T")[0];
   }
 
-  return getTodayInputDate();
+  return "";
 };
 
 export default function ExpenseInput() {
   const { user } = useAuth();
   const userType = String(user?.type || "").toUpperCase();
   const isCashier = userType === "CASHIER";
+  const canChangeDate = userType === "ADMIN";
   const theme = useTheme();
   const isDesktop = useMediaQuery(theme.breakpoints.up("md"));
   const [rows, setRows] = useState([]);
+  const [serverLogDate, setServerLogDate] = useState("");
   const [page, setPage] = useState(0);
   const [hasNextPage, setHasNextPage] = useState(false);
   const [listLoading, setListLoading] = useState(true);
@@ -149,6 +142,7 @@ export default function ExpenseInput() {
   const [refreshCount, setRefreshCount] = useState(0);
   const [form, setForm] = useState(defaultForm);
   const [editingId, setEditingId] = useState("");
+  const [editingLogDate, setEditingLogDate] = useState("");
   const [loading, setLoading] = useState(false);
   const [technicians, setTechnicians] = useState([]);
   const [error, setError] = useState("");
@@ -170,6 +164,7 @@ export default function ExpenseInput() {
           timeout: 20_000
         });
         if (controller.signal.aborted) return;
+        setServerLogDate(data.serverLogDate || "");
 
         if (page > 0 && !data.rows.length) {
           setPage(page - 1);
@@ -209,12 +204,13 @@ export default function ExpenseInput() {
 
   const canEditRow = (row) =>
     !isCashier ||
-    (normalizeLogDateKey(row.LogDate) === getTodayLogDateKey() &&
+    (serverLogDate && normalizeLogDateKey(row.LogDate) === serverLogDate &&
       isRowOwnedByUser(row, user));
 
   const resetForm = () => {
     setForm(defaultForm);
     setEditingId("");
+    setEditingLogDate("");
   };
 
   const handleSubmit = async (event) => {
@@ -225,10 +221,8 @@ export default function ExpenseInput() {
       setError("");
       setSuccess("");
 
-      const payload = {
-        ...form,
-        LogDate: isCashier ? getTodayInputDate() : form.LogDate
-      };
+      const { LogDate, ...fields } = form;
+      const payload = { ...fields, ...(canChangeDate && LogDate && { LogDate }) };
 
       if (String(payload.Type || "").trim().toUpperCase() !== "CASH ADVANCE") {
         payload.TechnicianId = "";
@@ -256,12 +250,13 @@ export default function ExpenseInput() {
 
   const handleEdit = (row) => {
     setEditingId(String(row._id || ""));
+    setEditingLogDate(row.LogDate || "");
     setForm({
       Name: row.Name || "",
       Type: row.Type || "Financial Expenses",
       Amount: row.Amount || "",
       Invoice: row.Invoice || "",
-      LogDate: normalizeDateForInput(row.LogDate),
+      LogDate: "",
       Docs: row.Docs || "",
       TechnicianId: row.TechnicianId || "",
       TechnicianName: row.TechnicianName || ""
@@ -399,15 +394,18 @@ export default function ExpenseInput() {
                 <TextField
                   label="Log Date"
                   type="date"
-                  value={isCashier ? getTodayInputDate() : form.LogDate}
+                  value={canChangeDate && form.LogDate
+                    ? form.LogDate
+                    : normalizeDateForInput(editingId ? editingLogDate : serverLogDate)}
                   onChange={(event) =>
-                    setForm((prev) => ({ ...prev, LogDate: event.target.value }))
+                    setForm((previous) => ({ ...previous, LogDate: event.target.value }))
                   }
                   InputLabelProps={{ shrink: true }}
+                  InputProps={{ readOnly: !canChangeDate }}
                   fullWidth
-                  required
-                  disabled={isCashier}
-                  helperText={isCashier ? "Cashier date is locked to today." : " "}
+                  helperText={canChangeDate
+                    ? (editingId ? "Change the recorded expense date if needed." : "Defaults to the Billing server date.")
+                    : (editingId ? "Original expense date" : "Billing server date")}
                 />
               </Stack>
 

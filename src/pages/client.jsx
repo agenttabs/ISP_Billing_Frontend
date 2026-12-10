@@ -41,7 +41,7 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import AutorenewIcon from "@mui/icons-material/Autorenew";
 import IconButton from "@mui/material/IconButton";
 import Tooltip from "@mui/material/Tooltip";
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { io } from "socket.io-client";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
@@ -54,15 +54,30 @@ import dayjs from "dayjs";
 import Tesseract from "tesseract.js";
 
 import API, { SOCKET_BASE_URL } from "../api/api";
+import { inventory, inventoryError, saveClientModemSelection } from "../api/inventory";
 import BillingStatementContent from "../components/BillingStatementContent";
 import PageHeader from "../layout/PageHeader";
+import AvailableModemsDialog from "./AvailableModemsDialog";
+import ClientInstalledModem from "./ClientInstalledModem";
 import { useAuth } from "../context/auth.context";
 import { useClient } from "../context/client.context";
 import { DEFAULT_COMPANY_NAME, normalizeCompanyName } from "../utils/companyName";
+import {
+  addOneMonthToDate as addManilaBillingMonth, getBillingDateKey,
+  resolveBillingAnchorDay as resolveCashBillingAnchorDay
+} from "../utils/billingDates";
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REPAIR_SMS_TEMPLATE_TYPE = "smsRepairTech";
-const getTodayLocalDate = () => dayjs().format("YYYY-MM-DD");
+const fetchPaymentDocumentFields = async (signal) => {
+  const { data } = await API.get("/payments/next-receipt-number", { signal });
+  const receipt = String(data?.receiptNumber || "").trim();
+  const paymentDate = String(data?.paymentDate || "").trim();
+  if (!receipt || !/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
+    throw new Error("The billing server did not provide a payment date and receipt number.");
+  }
+  return { PaymentDate: paymentDate, ReferenceNumber: receipt, Invoice: toSalesInvoiceNumber(receipt) };
+};
 
 const formatDateToMMDDYYYY = (value) => {
   if (!value) return "";
@@ -338,17 +353,18 @@ const formatReceiptPlanAmount = (value) => {
   return Number.isFinite(amount) && amount > 0 ? `PHP ${formatReceiptAmount(amount)}` : "";
 };
 
-const formatReceiptDate = (value) => {
+const formatReceiptDate = (value, manila = false) => {
   if (!value) {
     return "";
   }
 
-  const date = new Date(value);
+  const date = manila ? new Date(`${getBillingDateKey(value)}T00:00:00+08:00`) : new Date(value);
   if (Number.isNaN(date.getTime())) {
     return String(value || "").trim();
   }
 
   return date.toLocaleDateString("en-PH", {
+    ...(manila && { timeZone: "Asia/Manila" }),
     year: "numeric",
     month: "short",
     day: "numeric"
@@ -1918,6 +1934,11 @@ function ClientList() {
   const [menu, setMenu] = useState(null);
   const [selectedClient, setSelectedClient] = useState(null);
   const [clientFormLoading, setClientFormLoading] = useState(false);
+  const [addingClient, setAddingClient] = useState(false);
+  const [selectedModemSerial, setSelectedModemSerial] = useState("");
+  const [installedModemSelection, setInstalledModemSelection] = useState(null);
+  const [savingInstalledModem, setSavingInstalledModem] = useState(false);
+  const [choosingClientModem, setChoosingClientModem] = useState(false);
 
   const [openModal, setOpenModal] = useState(false);
   const [openPaymentModal, setOpenPaymentModal] = useState(false);
@@ -1950,7 +1971,7 @@ function ClientList() {
   const [loadingDhcpLeases, setLoadingDhcpLeases] = useState(false);
   const [paymentForm, setPaymentForm] = useState({
     AmountPaid: "",
-    PaymentDate: getTodayLocalDate(),
+    PaymentDate: "",
     ReferenceNumber: "",
     Invoice: "",
     Notes: "",
@@ -1965,7 +1986,6 @@ function ClientList() {
     ReconnectMacAddress: ""
   });
   const [paymentEntries, setPaymentEntries] = useState([createPaymentEntry()]);
-  const paymentReceiptRequestKeyRef = useRef("");
   const [receiptPreview, setReceiptPreview] = useState("");
   const [receiptPreviewOpen, setReceiptPreviewOpen] = useState(false);
   const [receiptViewerSrc, setReceiptViewerSrc] = useState("");
@@ -2166,6 +2186,8 @@ function ClientList() {
   useEffect(() => {
     if (isClientAddPage) {
       setOpenModal(false);
+      setSelectedModemSerial("");
+      setChoosingClientModem(false);
       setEditMode(false);
       setSelectedClient(null);
       setClientFormLoading(false);
@@ -2180,6 +2202,7 @@ function ClientList() {
 
     let isMounted = true;
     setClientFormLoading(true);
+    setInstalledModemSelection(null);
     setSelectedClient(null);
     setNewClient(getDefaultNewClientForm());
 
@@ -2349,73 +2372,26 @@ function ClientList() {
   ]);
 
   useEffect(() => {
-    if (!openPaymentModal || !paymentForm.PaymentDate) {
-      paymentReceiptRequestKeyRef.current = "";
-      return;
-    }
-
-    const requestKey = [
-      selectedClient?._id || selectedClient?.id || selectedClient?.AccountNumber || "payment",
-      paymentForm.PaymentDate
-    ].join("::");
-
-    if (paymentReceiptRequestKeyRef.current === requestKey) {
-      return;
-    }
-
-    paymentReceiptRequestKeyRef.current = requestKey;
-
-    let active = true;
-
-    const refreshReceiptNumber = async () => {
-      try {
-        if (active) {
-          setPaymentReceiptLoading(true);
-        }
-        const nextReceiptNumber = await fetchNextPaymentReceiptNumber(
-          paymentForm.PaymentDate
-        );
-
-        if (!active) {
-          return;
-        }
-
-        setPaymentForm((prev) => ({
-          ...prev,
-          ReferenceNumber: nextReceiptNumber,
-          Invoice: toSalesInvoiceNumber(nextReceiptNumber)
-        }));
-      } catch (err) {
-        if (!active) {
-          return;
-        }
-
-        console.error(
-          "PAYMENT DATE RECEIPT REFRESH ERROR:",
-          err.response?.data || err.message
-        );
-        paymentReceiptRequestKeyRef.current = "";
-        setOpenPaymentModal(false);
-        setOpenPaymentEntriesModal(false);
-        resetPaymentForm();
-        showMessage(
-          "Receipt Number Error",
-          "Failed to generate the next PR receipt number.",
-          "error"
-        );
-      } finally {
-        if (active) {
-          setPaymentReceiptLoading(false);
-        }
-      }
-    };
-
-    refreshReceiptNumber();
-
-    return () => {
-      active = false;
-    };
-  }, [openPaymentModal, paymentForm.PaymentDate, selectedClient]);
+    if (!openPaymentModal) return;
+    const controller = new AbortController();
+    setPaymentReceiptLoading(true);
+    fetchPaymentDocumentFields(controller.signal).then((fields) => {
+      if (!controller.signal.aborted) setPaymentForm((previous) => ({ ...previous, ...fields }));
+    }).catch((error) => {
+      if (controller.signal.aborted) return;
+      setOpenPaymentModal(false);
+      setOpenPaymentEntriesModal(false);
+      setMessageBox({
+        open: true,
+        title: "Payment Date Unavailable",
+        message: error.response?.data?.error || error.message,
+        severity: "error"
+      });
+    }).finally(() => {
+      if (!controller.signal.aborted) setPaymentReceiptLoading(false);
+    });
+    return () => controller.abort();
+  }, [openPaymentModal, selectedClient?._id]);
 
   const emailValue = (newClient.Email || "").trim();
   const normalizedEmail = emailValue.toLowerCase();
@@ -2598,24 +2574,6 @@ function ClientList() {
     handleClose();
   };
 
-  const fetchNextPaymentReceiptNumber = async (paymentDate) => {
-    const targetDate =
-      paymentDate || getTodayLocalDate();
-
-    const { data } = await API.get("/payments/next-receipt-number", {
-      params: {
-        date: targetDate,
-        _: Date.now()
-      },
-      headers: {
-        "Cache-Control": "no-cache",
-        Pragma: "no-cache"
-      }
-    });
-
-    return String(data?.receiptNumber || "").trim();
-  };
-
   const getClientOverdueDays = (client) => {
     if (!client?.DueDate) return false;
 
@@ -2692,7 +2650,6 @@ function ClientList() {
   };
 
   const openPaymentModalForClient = async (client, options = {}) => {
-    const paymentDate = getTodayLocalDate();
     const reconnectAuthMode = getNormalizedAuthMode(
       client?.PreviousAuthenticationMode || client?.AuthenticationMode
     );
@@ -2705,7 +2662,7 @@ function ClientList() {
     setSelectedClient(client);
     setPaymentForm({
       AmountPaid: String(client.Balance ?? client.AmountDue ?? ""),
-      PaymentDate: paymentDate,
+      PaymentDate: "",
       ReferenceNumber: "",
       Invoice: "",
       Notes: "",
@@ -2727,6 +2684,7 @@ function ClientList() {
         amount: String(client.Balance ?? client.AmountDue ?? "")
       })
     ]);
+    setPaymentReceiptLoading(true);
     setOpenPaymentModal(true);
   };
 
@@ -4152,6 +4110,7 @@ function ClientList() {
   };
 
   const handleAddClient = async () => {
+    if (addingClient) return;
     if (!newClient.ClientName || !newClient.Profile) {
       showMessage("Required Fields", "Please fill required fields.", "warning");
       return;
@@ -4162,27 +4121,39 @@ function ClientList() {
       return;
     }
 
-      const data = {
-        ...newClient,
-        SubscriptionCover: newClient.SubscriptionCover || "UN-GROUPED",
-        AccountNumber: Date.now().toString(),
-        DateEntry: new Date().toLocaleDateString(),
-        Email: emailValue || "N/A",
-        EmailBillingEnabled: canEnableEmailBilling
-          ? Boolean(newClient.EmailBillingEnabled)
-          : false,
-        Facebook: "N/A",
-        Latitude: normalizeCoordinateInput(newClient.Latitude),
-        Longitude: normalizeCoordinateInput(newClient.Longitude),
-        DueDate: parseMMDDYYYYToISO(newClient.DueDate),
-        AmountDue: Number(String(newClient.AmountDue || 0).replace(/,/g, ""))
+    const modemSerial = isClientAddPage ? selectedModemSerial : "";
+    const data = {
+      ...newClient,
+      ...(modemSerial && { modemSerial }),
+      SubscriptionCover: newClient.SubscriptionCover || "UN-GROUPED",
+      AccountNumber: Date.now().toString(),
+      DateEntry: new Date().toLocaleDateString(),
+      Email: emailValue || "N/A",
+      EmailBillingEnabled: canEnableEmailBilling
+        ? Boolean(newClient.EmailBillingEnabled)
+        : false,
+      Facebook: "N/A",
+      Latitude: normalizeCoordinateInput(newClient.Latitude),
+      Longitude: normalizeCoordinateInput(newClient.Longitude),
+      DueDate: parseMMDDYYYYToISO(newClient.DueDate),
+      AmountDue: Number(String(newClient.AmountDue || 0).replace(/,/g, ""))
     };
 
+    setAddingClient(true);
     try {
-      await addClient(data);
+      const created = await addClient(data);
       await loadClients();
       handleCloseModal();
       setNewClient(getDefaultNewClientForm());
+      if (modemSerial) {
+        const linked = created?.modemInstallation === "linked";
+        showMessage(
+          linked ? "Client and Modem Saved" : "Client Saved",
+          linked ? `${modemSerial} is now installed on this account.`
+            : "Billing could not confirm the modem link. Check the serial in Inventory and link it there if needed.",
+          linked ? "success" : "warning"
+        );
+      }
     } catch (err) {
       console.error(err);
       showMessage(
@@ -4190,10 +4161,13 @@ function ClientList() {
         err.response?.data?.error || "Failed to save client.",
         "error"
       );
+    } finally {
+      setAddingClient(false);
     }
   };
 
   const handleUpdateClient = async () => {
+    if (addingClient || savingInstalledModem) return;
     const selectedClientId = String(selectedClient?._id || "");
     const formClientId = String(newClient?._id || "");
     const expectedClientId = String(clientRouteId || selectedClientId || "");
@@ -4271,10 +4245,23 @@ function ClientList() {
       delete payload.InstallDate;
       delete payload.createdAt;
 
+      setAddingClient(true);
       await API.put(
         `/clients/${expectedClientId}`,
         payload
       );
+
+      if (isClientEditPage && installedModemSelection) {
+        try {
+          await saveClientModemSelection(expectedClientId, installedModemSelection);
+          setInstalledModemSelection(null);
+        } catch (error) {
+          showMessage("Client Saved, Modem Pending",
+            inventoryError(error, "Could not save the modem. Check the Installed Modem section and try again."),
+            "warning");
+          return;
+        }
+      }
 
       await loadClients();
       handleCloseModal();
@@ -4287,6 +4274,8 @@ function ClientList() {
         err.response?.data?.error || "Failed to update client.",
         "error"
       );
+    } finally {
+      setAddingClient(false);
     }
   };
 
@@ -4324,16 +4313,35 @@ function ClientList() {
         Note: existingNote ? `${existingNote}\n${pullOutNote}` : pullOutNote
       };
 
+      const clientId = selectedClient._id;
       await API.put(
-        `/clients/${selectedClient._id}`,
+        `/clients/${clientId}`,
         payload
       );
+
+      let modemReturnQueued = false;
+      let modemReturnFailed = false;
+      try {
+        const { data } = await inventory.post("/inventory/modems/customer-returns", { clientId, reason: "pullout" });
+        modemReturnQueued = data?.queued === true;
+      } catch (error) {
+        console.error("PULL OUT MODEM RETURN ERROR:", error.message);
+        modemReturnFailed = true;
+      }
 
       await loadClients();
       handleCloseModal();
       setEditMode(false);
       setNewClient(getDefaultNewClientForm());
-      showMessage("Client Pulled Out", "The client has been pulled out successfully.", "success");
+      showMessage(
+        "Client Pulled Out",
+        modemReturnFailed
+          ? "The client was pulled out. Queue the modem return in Inventory."
+          : modemReturnQueued
+            ? "The client was pulled out and the modem is listed under Inventory → For Receive."
+            : "The client has been pulled out successfully.",
+        modemReturnFailed ? "warning" : "success"
+      );
     } catch (err) {
       console.error("PULL OUT ERROR:", err.response?.data || err.message);
       showMessage(
@@ -4384,7 +4392,7 @@ function ClientList() {
   const resetPaymentForm = () => {
     setPaymentForm({
       AmountPaid: "",
-      PaymentDate: getTodayLocalDate(),
+      PaymentDate: "",
       ReferenceNumber: "",
       Invoice: "",
       Notes: "",
@@ -4410,10 +4418,12 @@ function ClientList() {
 
   const handleCloseModal = (event, reason) => {
     if (reason === "backdropClick") return;
+    if ((addingClient || savingInstalledModem) && event) return;
 
     if (isClientFormPage) {
       setEditMode(false);
       setSelectedClient(null);
+      setInstalledModemSelection(null);
       resetForm();
       navigateToClientList();
       return;
@@ -4585,55 +4595,31 @@ function ClientList() {
       : "";
   const hasPaymentEntries = normalizedPaymentEntries.length > 0;
 
-  const dueDateValue = selectedClient?.DueDate ? new Date(selectedClient.DueDate) : null;
-  const subscriptionStartDate = dueDateValue;
-  const subscriptionAnchorDay = resolveBillingAnchorDay(
-    dueDateValue,
-    selectedClient?.SubscriptionCover,
-    paymentRequiresReconnectFlow
+  const cashOnly = uniquePaymentMethods.length === 1 && hasCashPaymentEntry;
+  const advanceBillingMonth = cashOnly ? addManilaBillingMonth : addOneMonthToDate;
+  const getBillingAnchor = cashOnly ? resolveCashBillingAnchorDay : resolveBillingAnchorDay;
+  const dueDateValue = selectedClient?.DueDate || "";
+  const billingStart = dueDateValue || paymentForm.PaymentDate;
+  const subscriptionAnchorDay = getBillingAnchor(
+    billingStart, selectedClient?.SubscriptionCover || paymentForm.SubscriptionCover, paymentRequiresReconnectFlow
   );
-  const subscriptionEndDate = dueDateValue
-      ? (() => {
-          const nextDueDate = addOneMonthToDate(dueDateValue, subscriptionAnchorDay);
-          if (!nextDueDate) return null;
-
-          const d = new Date(nextDueDate);
-          d.setDate(d.getDate() - 1);
-          return d;
-        })()
-      : null;
-
-  const subscriptionCoveredText =
-      subscriptionStartDate && subscriptionEndDate
-        ? `Subscription covered from ${subscriptionStartDate.toLocaleDateString(
-            "en-PH",
-          {
-            year: "numeric",
-            month: "long",
-            day: "numeric"
-          }
-        )} to ${subscriptionEndDate.toLocaleDateString("en-PH", {
-          year: "numeric",
-          month: "long",
-          day: "numeric"
-          })}`
-        : "";
-
-  const calculatedNextDueDate = dueDateValue
-    ? addOneMonthToDate(dueDateValue, subscriptionAnchorDay)
-    : null;
-
-  const nextDueDateDisplay = dueDateValue
-    ? (() => {
-        return calculatedNextDueDate
-          ? new Date(calculatedNextDueDate).toLocaleDateString("en-PH", {
-              year: "numeric",
-              month: "short",
-              day: "numeric"
-            })
-          : "N/A";
-      })()
-    : "N/A";
+  const calculatedNextDueDate = advanceBillingMonth(billingStart, subscriptionAnchorDay);
+  const coverDateOptions = {
+    ...(cashOnly && { timeZone: "Asia/Manila" }), year: "numeric", month: "long", day: "numeric"
+  };
+  const subscriptionStartDate = cashOnly
+    ? new Date(`${getBillingDateKey(dueDateValue)}T00:00:00+08:00`)
+    : new Date(dueDateValue);
+  const subscriptionEndDate = calculatedNextDueDate ? new Date(calculatedNextDueDate) : null;
+  if (subscriptionEndDate) {
+    if (cashOnly) subscriptionEndDate.setUTCDate(subscriptionEndDate.getUTCDate() - 1);
+    else subscriptionEndDate.setDate(subscriptionEndDate.getDate() - 1);
+  }
+  const subscriptionCoveredText = calculatedNextDueDate
+    && Number.isFinite(subscriptionStartDate.getTime())
+    ? `Subscription covered from ${subscriptionStartDate.toLocaleDateString("en-PH", coverDateOptions)} to ${subscriptionEndDate.toLocaleDateString("en-PH", coverDateOptions)}`
+    : "";
+  const nextDueDateDisplay = formatReceiptDate(calculatedNextDueDate, cashOnly) || "N/A";
 
   const projectedBalance =
     totalAmountToPay - totalPaymentReceived;
@@ -4789,6 +4775,11 @@ function ClientList() {
     }
     const paymentClient = selectedClient;
 
+    if (!paymentForm.PaymentDate) {
+      showMessage("Payment Date Unavailable", "Reopen the payment form to load the date from Billing.", "warning");
+      return;
+    }
+
     if (!paymentForm.Invoice.trim()) {
       showMessage("Missing Invoice", "Please enter invoice number.", "warning");
       return;
@@ -4843,6 +4834,13 @@ function ClientList() {
 
     if (projectedBalance !== 0) {
       showMessage("Invalid Payment", "Ending balance must be exactly 0 before saving.", "warning");
+      return;
+    }
+
+    const nextDueDateDate = calculatedNextDueDate ||
+      advanceBillingMonth(paymentForm.PaymentDate, subscriptionAnchorDay);
+    if (!nextDueDateDate || !Number.isFinite(nextDueDateDate.getTime())) {
+      showMessage("Next Due Date Unavailable", "Check the customer's current due date before saving.", "warning");
       return;
     }
 
@@ -4941,36 +4939,14 @@ function ClientList() {
         }
 
       const balance = totalAmountToPay - amountPaid;
-      const existingNote = paymentClient.Note ? `${paymentClient.Note}\n` : "";
-      const paymentNote = paymentForm.Notes
-        ? `${existingNote}Payment ${paymentForm.PaymentDate}: ${paymentForm.Notes}`
-        : paymentClient.Note || "";
-      const transactionDateTime = new Date();
-        const billingAnchorDay =
-          resolveBillingAnchorDay(
-            paymentClient?.DueDate || paymentForm.PaymentDate,
-            paymentClient?.SubscriptionCover || paymentForm.SubscriptionCover,
-            paymentRequiresReconnectFlow
-          ) ||
-          null;
-        const nextDueDateDate =
-          calculatedNextDueDate ||
-          addOneMonthToDate(paymentClient.DueDate, billingAnchorDay) ||
-          addOneMonthToDate(paymentForm.PaymentDate, billingAnchorDay) ||
-          transactionDateTime;
         const nextDueDateIso = nextDueDateDate.toISOString();
         const nextSubscriptionCover = String(
-          billingAnchorDay || nextDueDateDate.getDate()
+          subscriptionAnchorDay || (cashOnly ? nextDueDateDate.getUTCDate() : nextDueDateDate.getDate())
         );
         const createdByName =
           currentUser?.name || currentUser?.username || currentUser?.Name || "";
         const createdById = currentUser?.id || currentUser?._id || currentUser?.ID || null;
 
-      const transactionMonthLabel = transactionDateTime.toLocaleString("en-US", {
-        month: "long"
-      });
-      const transactionDayValue = String(transactionDateTime.getDate()).padStart(2, "0");
-      const transactionYearValue = String(transactionDateTime.getFullYear());
       const reconnectPlanNetPlan =
         getPlanSpeed(reconnectPlan) ||
         (isDisconnectedPlanValue(paymentClient.PreviousNetPlan)
@@ -5019,19 +4995,16 @@ function ClientList() {
         Discount: String(paymentForm.Discount || ""),
         Promo: "",
         PromoPrice: 0,
-        TransactionDate: transactionDateTime,
         DueDate: paymentClient.DueDate || null,
         NextDueDate: nextDueDateIso,
-        PaymentDate: paymentForm.PaymentDate,
+        ExpectedPaymentDate: paymentForm.PaymentDate,
         DcDate: null,
         Cover: subscriptionCoveredText || paymentClient.SubscriptionCover || "",
         IsReconnectPayment: Boolean(reconnectPlan),
-        ReconnectedAt: reconnectPlan ? transactionDateTime : null,
+        ReconnectedAt: null,
         ReconnectDueDate: reconnectPlan ? nextDueDateIso : null,
         CreatedBy: createdByName || createdById,
-        CreatedById: createdById,
-        createdAt: transactionDateTime,
-        updatedAt: transactionDateTime
+        CreatedById: createdById
       };
 
       const transactionResponse = await API.post(
@@ -5039,8 +5012,17 @@ function ClientList() {
         transactionPayload
       );
       createdTransactionId = transactionResponse?.data?._id || null;
+      const recordedAt = transactionResponse?.data?.TransactionDate;
+      const savedPaymentDate = getBillingDateKey(transactionResponse?.data?.PaymentDate);
+      if (!createdTransactionId || !savedPaymentDate || !recordedAt || !Number.isFinite(Date.parse(recordedAt))) {
+        throw new Error("The billing server did not confirm the saved receipt dates.");
+      }
+      const existingNote = paymentClient.Note ? `${paymentClient.Note}\n` : "";
+      const paymentNote = paymentForm.Notes
+        ? `${existingNote}Payment ${savedPaymentDate}: ${paymentForm.Notes}`
+        : paymentClient.Note || "";
 
-      const earningResponses = await Promise.all(
+      const earningResponses = await Promise.allSettled(
         normalizedPaymentEntries.map((entry) =>
           API.post("/earnings", {
             PrintId: createdTransactionId,
@@ -5066,22 +5048,17 @@ function ClientList() {
             ReceiptImage: entry.method === "CASH" ? "" : String(entry.receiptImageDataUrl || "").trim(),
             DeclaredBy: createdByName || createdById,
             DeclaredById: createdById,
-            TransactionDate: transactionDateTime,
-            PaymentDate: paymentForm.PaymentDate,
-            Month: transactionMonthLabel,
-            Day: transactionDayValue,
-            Year: transactionYearValue,
             Quantity: "1",
             Expenses: "0",
-            SupplierPrice: "0",
-            createdAt: transactionDateTime,
-            updatedAt: transactionDateTime
+            SupplierPrice: "0"
           })
         )
       );
       createdEarningIds = earningResponses
-        .map((response) => response?.data?._id)
+        .map((response) => response.value?.data?._id)
         .filter(Boolean);
+      const failedEarning = earningResponses.find((response) => response.status === "rejected");
+      if (failedEarning) throw failedEarning.reason;
       const shouldOpenGeneratedReceiptAfterSave =
         normalizedPaymentEntries.length > 0 &&
         normalizedPaymentEntries.every((entry) => entry.method !== "CASH");
@@ -5118,13 +5095,13 @@ function ClientList() {
           CashAmount: cashPaymentAmount,
           GCashAmount: gcashPaymentAmount,
           Balance: balance,
-          PaymentDate: paymentForm.PaymentDate,
+          PaymentDate: savedPaymentDate,
           PaymentMethod: topLevelPaymentMethod,
           ReferenceNumber: topLevelPaymentReference,
           PaymentStatus: balance <= 0 ? "PAID" : "PARTIAL",
           DueDate: nextDueDateIso,
           SubscriptionCover: nextSubscriptionCover,
-          LastReconnectedAt: reconnectPlan ? transactionDateTime.toISOString() : paymentClient.LastReconnectedAt,
+          LastReconnectedAt: reconnectPlan ? recordedAt : paymentClient.LastReconnectedAt,
           LastReconnectDueDate: reconnectPlan ? nextDueDateIso : paymentClient.LastReconnectDueDate,
           Note: paymentNote
         }
@@ -5138,7 +5115,7 @@ function ClientList() {
         contactNumber: paymentForm.ContactNumber || paymentClient.ContactNumber || "",
         paymentReceipt: paymentReceiptNumber,
         salesInvoice: salesInvoiceNumber,
-        paymentDate: new Date(transactionDateTime).toLocaleString("en-PH"),
+        paymentDate: new Date(recordedAt).toLocaleString("en-PH", { timeZone: "Asia/Manila" }),
         paymentMethod: topLevelPaymentMethod,
         reference: topLevelPaymentReference,
         amountPaid,
@@ -5234,6 +5211,17 @@ function ClientList() {
         return;
       }
 
+      if (!createdTransactionId && err.response?.data?.code === "PAYMENT_DATE_CHANGED") {
+        try {
+          const fields = await fetchPaymentDocumentFields();
+          setPaymentForm((previous) => ({ ...previous, ...fields }));
+          showMessage("Payment Date Updated", "The server date and receipt number changed. Review them and click Receive Payment again.", "info");
+        } catch {
+          showMessage("Payment Date Unavailable", "Reopen the payment form to load the new date and receipt number.", "error");
+        }
+        return;
+      }
+
       console.error("PAYMENT ERROR:", err.response?.data || err.message);
 
       if (createdEarningIds.length || createdTransactionId) {
@@ -5254,7 +5242,7 @@ function ClientList() {
       const serverMessage =
         err.response?.data?.error ||
         err.response?.data?.message ||
-        "Failed to save payment.";
+        err.message || "Failed to save payment.";
 
       showMessage("Payment Failed", serverMessage, "error");
     } finally {
@@ -5634,6 +5622,31 @@ function ClientList() {
           />
         </Box>
       </Paper>
+
+      {isClientEditPage && String(selectedClient?._id || "") === clientRouteId && (
+        <ClientInstalledModem key={clientRouteId} clientId={clientRouteId}
+          selection={installedModemSelection} onSelect={setInstalledModemSelection}
+          clientSaving={addingClient} onSavingChange={setSavingInstalledModem}
+          sx={{ ...formSectionSx, gridColumn: "1 / -1" }} />
+      )}
+
+      {isClientAddPage && (
+        <Paper elevation={0} sx={{ ...formSectionSx, gridColumn: "1 / -1" }}>
+          <Stack direction={{ xs: "column", sm: "row" }} gap={1} alignItems={{ sm: "center" }}>
+            <Typography component="h2" sx={{ fontWeight: 700, fontSize: "0.9rem", color: "#0f172a" }}>
+              Modem / ONU
+            </Typography>
+            {selectedModemSerial ? <Chip size="small" label={selectedModemSerial} />
+              : <Typography variant="body2" color="text.secondary">Optional</Typography>}
+            <Button variant="outlined" size="small" onClick={() => setChoosingClientModem(true)} disabled={addingClient}>
+              {selectedModemSerial ? "Change Modem" : "Choose Modem"}
+            </Button>
+            {selectedModemSerial && (
+              <Button size="small" onClick={() => setSelectedModemSerial("")} disabled={addingClient}>Clear</Button>
+            )}
+          </Stack>
+        </Paper>
+      )}
     </Box>
   );
 
@@ -5676,7 +5689,7 @@ function ClientList() {
       <Button
         variant="contained"
         onClick={editMode ? handleUpdateClient : handleAddClient}
-        disabled={editMode && clientFormLoading}
+        disabled={addingClient || savingInstalledModem || (editMode && clientFormLoading)}
         sx={{
           px: 3.25,
           py: 0.85,
@@ -5686,7 +5699,7 @@ function ClientList() {
           boxShadow: "0 10px 22px rgba(37, 99, 235, 0.18)"
         }}
       >
-        {editMode && clientFormLoading ? "Loading Client..." : "Save Client"}
+        {addingClient ? "Saving Client..." : editMode && clientFormLoading ? "Loading Client..." : "Save Client"}
       </Button>
     </Box>
   );
@@ -5747,6 +5760,16 @@ function ClientList() {
 
           {renderClientFormActions()}
         </Paper>
+        {isClientAddPage && choosingClientModem && (
+          <AvailableModemsDialog
+            releasedOnly
+            onClose={() => setChoosingClientModem(false)}
+            onAdd={([serial]) => {
+              setSelectedModemSerial(serial);
+              setChoosingClientModem(false);
+            }}
+          />
+        )}
         {renderClientActionConfirmDialog()}
         {renderPaymentDetailsConfirmDialog()}
         {renderMessageDialog()}
@@ -7023,6 +7046,15 @@ function ClientList() {
                     </Paper>
 
                     <Paper elevation={0} sx={summaryCardSx}>
+                      <Typography sx={{ fontSize: "0.54rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: 0.2 }}>
+                        Payment Date (Philippine time)
+                      </Typography>
+                      <Typography sx={{ mt: 0.12, fontSize: "0.76rem", fontWeight: 700, color: "#0f172a", lineHeight: 1.1 }}>
+                        {formatReceiptDate(paymentForm.PaymentDate, true) || "Unavailable"}
+                      </Typography>
+                    </Paper>
+
+                    <Paper elevation={0} sx={summaryCardSx}>
                         <Typography sx={{ fontSize: "0.54rem", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: 0.2 }}>
                           SubTotal
                         </Typography>
@@ -7036,13 +7068,7 @@ function ClientList() {
                         Due Date
                       </Typography>
                       <Typography sx={{ mt: 0.12, fontSize: "0.76rem", fontWeight: 700, color: "#0f172a", lineHeight: 1.1 }}>
-                        {selectedClient?.DueDate
-                          ? new Date(selectedClient.DueDate).toLocaleDateString("en-PH", {
-                              year: "numeric",
-                              month: "short",
-                              day: "numeric"
-                            })
-                          : "N/A"}
+                        {formatReceiptDate(selectedClient?.DueDate, cashOnly) || "N/A"}
                       </Typography>
                     </Paper>
 

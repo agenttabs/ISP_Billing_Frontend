@@ -34,6 +34,7 @@ import API from "../api/api";
 import { useAuth } from "../context/auth.context";
 import PageHeader from "../layout/PageHeader";
 import DashboardInventory from "./DashboardInventory";
+import { formatCollectionDate } from "../utils/collectionDate";
 
 const statCards = [
   {
@@ -273,6 +274,7 @@ const buildCollectionSummaryFromEarnings = (rows = []) => {
 const mapEarningToCollectionRow = (row) => ({
   rowId: String(row?._id || row?.Invoice || row?.AccountName || Math.random()),
   transactionDate: row?.TransactionDate || row?.createdAt || "",
+  collectionDate: row?.CollectionDate || "",
   accountName: row?.AccountName || "-",
   clientName: row?.ClientName || row?.Item || "-",
   method: getEarningMethod(row),
@@ -544,7 +546,7 @@ export default function DashboardPage() {
                             <Typography sx={{ fontWeight: 900 }}>{formatCurrency(row.amount)}</Typography>
                           </Stack>
                           <Typography sx={{ color: "#64748b", fontSize: "0.75rem" }}>
-                            {row.transactionDate ? new Date(row.transactionDate).toLocaleString("en-PH") : "-"}
+                            {formatCollectionDate(row.collectionDate, row.transactionDate)}
                           </Typography>
                           <Typography sx={{ color: "#64748b", fontSize: "0.75rem", wordBreak: "break-word" }}>
                             {row.method || "-"} | Ref: {row.reference || "-"}
@@ -629,7 +631,7 @@ export default function DashboardPage() {
                 <Table size="small" sx={{ minWidth: 920 }}>
                   <TableHead>
                     <TableRow>
-                      <TableCell>Transaction Date</TableCell>
+                      <TableCell>Collection Date</TableCell>
                       <TableCell>Account Name</TableCell>
                       <TableCell>Client Name</TableCell>
                       <TableCell>Method</TableCell>
@@ -642,7 +644,7 @@ export default function DashboardPage() {
                   <TableBody>
                     {listRows.map((row) => (
                       <TableRow key={row.rowId || row.receiptNumber || row.reference}>
-                        <TableCell>{row.transactionDate ? new Date(row.transactionDate).toLocaleString("en-PH") : "-"}</TableCell>
+                        <TableCell>{formatCollectionDate(row.collectionDate, row.transactionDate)}</TableCell>
                         <TableCell>{row.accountName || "-"}</TableCell>
                         <TableCell>{row.clientName || "-"}</TableCell>
                         <TableCell>{row.method || "-"}</TableCell>

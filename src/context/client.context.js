@@ -53,6 +53,7 @@ export const ClientProvider = ({ children }) => {
         total: prev.total + 1,
         activeCount: prev.activeCount + 1,
       }));
+      return res.data;
     } catch (err) {
       console.error("ADD ERROR:", err);
       throw err;

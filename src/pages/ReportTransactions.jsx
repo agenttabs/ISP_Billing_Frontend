@@ -22,8 +22,7 @@ import PrintOutlinedIcon from "@mui/icons-material/PrintOutlined";
 import API from "../api/api";
 import { useAuth } from "../context/auth.context";
 import PageHeader from "../layout/PageHeader";
-
-const getTodayIsoDate = () => new Date().toISOString().split("T")[0];
+import { formatCollectionDate, getTodayCollectionDate } from "../utils/collectionDate";
 
 const formatMoney = (value) => `PHP ${Number(value || 0).toLocaleString()}`;
 
@@ -34,8 +33,8 @@ export default function ReportTransactions() {
   const [loading, setLoading] = useState(isCashier);
   const [error, setError] = useState("");
   const [filters, setFilters] = useState(() => ({
-    startDate: isCashier ? getTodayIsoDate() : "",
-    endDate: isCashier ? getTodayIsoDate() : ""
+    startDate: isCashier ? getTodayCollectionDate() : "",
+    endDate: isCashier ? getTodayCollectionDate() : ""
   }));
   const [searchText, setSearchText] = useState("");
   const [paymentFilters, setPaymentFilters] = useState({
@@ -47,8 +46,8 @@ export default function ReportTransactions() {
 
   useEffect(() => {
     setFilters({
-      startDate: isCashier ? getTodayIsoDate() : "",
-      endDate: isCashier ? getTodayIsoDate() : ""
+      startDate: isCashier ? getTodayCollectionDate() : "",
+      endDate: isCashier ? getTodayCollectionDate() : ""
     });
     setRows([]);
     setError("");
@@ -330,8 +329,8 @@ export default function ReportTransactions() {
                         </Stack>
                         <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 0.75 }}>
                           <Box>
-                            <Typography sx={{ color: "#64748b", fontSize: "0.63rem", fontWeight: 800 }}>DATE</Typography>
-                            <Typography sx={{ fontWeight: 800 }}>{row.TransactionDate ? new Date(row.TransactionDate).toLocaleString("en-PH") : "-"}</Typography>
+                            <Typography sx={{ color: "#64748b", fontSize: "0.63rem", fontWeight: 800 }}>COLLECTION DATE</Typography>
+                            <Typography sx={{ fontWeight: 800 }}>{formatCollectionDate(row.CollectionDate, row.TransactionDate)}</Typography>
                           </Box>
                           <Box>
                             <Typography sx={{ color: "#64748b", fontSize: "0.63rem", fontWeight: 800 }}>TYPE</Typography>
@@ -360,7 +359,7 @@ export default function ReportTransactions() {
             <Table>
               <TableHead>
                 <TableRow>
-                    <TableCell>Transaction Date</TableCell>
+                    <TableCell>Collection Date</TableCell>
                       <TableCell>Receiver Last 4</TableCell>
                       <TableCell>Transfer Date</TableCell>
                       <TableCell>Created</TableCell>
@@ -389,9 +388,7 @@ export default function ReportTransactions() {
                   filteredRows.map((row) => (
                     <TableRow key={row._id || `${row.Invoice}-${row.AccountName}-${row.TransactionDate}`}>
                       <TableCell>
-                        {row.TransactionDate
-                          ? new Date(row.TransactionDate).toLocaleString("en-PH")
-                          : "-"}
+                        {formatCollectionDate(row.CollectionDate, row.TransactionDate)}
                       </TableCell>
                       <TableCell>{row.ReceiverLast4 || row.GCashReceiverLast4 || "-"}</TableCell>
                         <TableCell>{row.TransferDate || row.GCashTransferDate || "-"}</TableCell>

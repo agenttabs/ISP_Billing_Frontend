@@ -4,7 +4,7 @@ import {
   DialogTitle, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, TextField, Typography
 } from "@mui/material";
-import API from "../api/api";
+import { inventory as API, inventoryError, inventoryRequestId } from "../api/inventory";
 
 const issueApi = "/inventory/supplies/issues";
 const emptyStock = { items: [], technicians: [], history: [] };
@@ -40,8 +40,8 @@ export default function SupplyStockIssue() {
     setLoadError("");
     API.get(issueApi, { signal: controller.signal }).then(({ data }) => {
       if (!controller.signal.aborted) setStock(data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setLoadError("Could not load inventory for issuing.");
+    }).catch(error => {
+      if (!controller.signal.aborted) setLoadError(inventoryError(error, "Could not load inventory for issuing."));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
@@ -71,9 +71,7 @@ export default function SupplyStockIssue() {
     const details = { code: item.code, technicianId, quantity: amount };
     const signature = JSON.stringify(details);
     if (pendingIssue.current?.signature !== signature) {
-      const bytes = crypto.getRandomValues(new Uint8Array(16));
-      const requestId = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-      pendingIssue.current = { signature, requestId };
+      pendingIssue.current = { signature, requestId: inventoryRequestId() };
     }
     setSaving(true);
     setFeedback(null);
@@ -84,7 +82,7 @@ export default function SupplyStockIssue() {
       setFeedback({ severity: "success", text: `Issued ${formatStock(amount, item.unit)} of ${item.name} to ${technician.name}. Office balance: ${formatStock(data.quantity, data.unit)}.` });
       setRefresh((previous) => previous + 1);
     } catch (error) {
-      setFeedback({ severity: "error", text: error.response?.data?.error || "Could not confirm the issue. Retry with the same details." });
+      setFeedback({ severity: "error", text: inventoryError(error, "Could not confirm the issue. Retry with the same details.") });
       if (error.response?.status === 409) setRefresh((previous) => previous + 1);
     } finally {
       setSaving(false);
@@ -112,7 +110,7 @@ export default function SupplyStockIssue() {
       setFeedback({ severity: "success", text: "Stock issue updated." });
       setRefresh((previous) => previous + 1);
     } catch (error) {
-      setEditError(error.response?.data?.error || "Could not confirm the update. Check Recent Issues before editing again.");
+      setEditError(inventoryError(error, "Could not confirm the update. Check Recent Issues before editing again."));
       setRefresh((previous) => previous + 1);
     } finally {
       setSaving(false);

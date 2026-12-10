@@ -4,9 +4,11 @@ import {
   DialogContentText, DialogTitle, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, TextField, Typography
 } from "@mui/material";
-import API from "../api/api";
+import { inventory as API, inventoryError, inventoryRequestId } from "../api/inventory";
 import { useAuth } from "../context/auth.context";
+import { normalizeModemMac } from "../utils/modemLabel";
 import AvailableModemsDialog from "./AvailableModemsDialog";
+import ModemLabelPhoto from "./ModemLabelPhoto";
 
 const releaseApi = "/inventory/modems/release";
 const releaseLimit = 50;
@@ -14,7 +16,7 @@ const dateFormat = new Intl.DateTimeFormat("en-PH", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Manila"
 });
 
-export default function ModemRelease({ active, brokenOnly = false }) {
+export default function ModemRelease({ active, brokenOnly = false, assignmentRevision }) {
   const { user } = useAuth();
   const isAdmin = String(user?.type || user?.role || "").trim().toUpperCase() === "ADMIN";
   const scanInput = useRef(null);
@@ -30,6 +32,9 @@ export default function ModemRelease({ active, brokenOnly = false }) {
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [choosing, setChoosing] = useState(false);
+  const [readingPhoto, setReadingPhoto] = useState(false);
+  const [photoLabel, setPhotoLabel] = useState(null);
+  const [photoResult, setPhotoResult] = useState(null);
   const [releaseAction, setReleaseAction] = useState(null);
   const [updatingRelease, setUpdatingRelease] = useState(false);
   const [releaseActionError, setReleaseActionError] = useState("");
@@ -45,13 +50,56 @@ export default function ModemRelease({ active, brokenOnly = false }) {
       signal: controller.signal, params: brokenOnly ? { status: "broken" } : undefined
     }).then(({ data }) => {
       if (!controller.signal.aborted) setData(data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setLoadError("Could not load modem releases.");
+    }).catch(error => {
+      if (!controller.signal.aborted) setLoadError(inventoryError(error, "Could not load modem releases."));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [active, brokenOnly, refresh]);
+  }, [active, brokenOnly, refresh, assignmentRevision]);
+
+  useEffect(() => {
+    if (!active || !photoLabel) return;
+    const controller = new AbortController();
+    setPhotoResult(null);
+    API.get("/inventory/modems", {
+      params: { serial: photoLabel.serial }, signal: controller.signal
+    }).then(({ data: modem }) => {
+      if (controller.signal.aborted) return;
+      const inOffice = ["releasedAt", "brokenAt", "installedClientId", "pendingCustomerReturn"]
+        .every((field) => !Object.hasOwn(modem, field));
+      if (!inOffice) {
+        setPhotoResult({ severity: "warning", text: `${modem.serial} is unavailable for release.` });
+        return;
+      }
+      const savedMac = normalizeModemMac(modem.macAddress || "");
+      const photoMac = photoLabel.macAddress;
+      if (savedMac && photoMac && savedMac !== photoMac) {
+        setPhotoResult({
+          severity: "error",
+          text: `MAC mismatch for ${modem.serial}. Sticker ${photoMac}, inventory ${savedMac}. Check the sticker and try again.`
+        });
+        return;
+      }
+      setPhotoResult({
+        severity: "success",
+        serial: modem.serial,
+        text: `${modem.model} · ${modem.serial} is available. ${savedMac && photoMac
+          ? `MAC matched ${savedMac}.`
+          : savedMac ? "Matched by serial. Review the MAC on the sticker."
+            : "Matched by serial. Inventory has no saved MAC for this modem."}`
+      });
+    }).catch((error) => {
+      if (controller.signal.aborted) return;
+      setPhotoResult({
+        severity: "error",
+        text: error.response?.status === 404
+          ? `Serial ${photoLabel.serial} was not found in inventory.`
+          : inventoryError(error, "Could not check the modem. Try the photo check again.")
+      });
+    });
+    return () => controller.abort();
+  }, [active, photoLabel]);
 
   const addSerial = (event) => {
     event.preventDefault();
@@ -73,15 +121,15 @@ export default function ModemRelease({ active, brokenOnly = false }) {
 
   const technician = data.technicians.find(({ id }) => id === technicianId);
   const canRelease = !loading && !loadError && !saving && technician && queue.length > 0 && !serial.trim();
+  const photoAlreadyQueued = photoResult?.serial &&
+    queue.some(({ serial }) => serial.toUpperCase() === photoResult.serial.toUpperCase());
 
   const release = async () => {
     if (!canRelease) return;
     const details = { technicianId, serials: queue.map((entry) => entry.serial) };
     const signature = JSON.stringify(details);
     if (pendingRelease.current?.signature !== signature) {
-      const bytes = crypto.getRandomValues(new Uint8Array(16));
-      const requestId = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-      pendingRelease.current = { signature, requestId };
+      pendingRelease.current = { signature, requestId: inventoryRequestId() };
     }
     setSaving(true);
     setFeedback(null);
@@ -101,7 +149,7 @@ export default function ModemRelease({ active, brokenOnly = false }) {
     } catch (error) {
       setFeedback({
         severity: "error",
-        text: error.response?.data?.error || "Could not confirm the release. Retry with the same technician and serial numbers."
+        text: inventoryError(error, "Could not confirm the release. Retry with the same technician and serial numbers.")
       });
     } finally {
       setSaving(false);
@@ -133,7 +181,7 @@ export default function ModemRelease({ active, brokenOnly = false }) {
       });
       setRefresh((previous) => previous + 1);
     } catch (error) {
-      setReleaseActionError(error.response?.data?.error || "Could not update the modem release.");
+      setReleaseActionError(inventoryError(error, "Could not update the modem release."));
       if (error.response?.status === 409) setRefresh((previous) => previous + 1);
     } finally {
       setUpdatingRelease(false);
@@ -176,10 +224,35 @@ export default function ModemRelease({ active, brokenOnly = false }) {
                   sx={{ alignSelf: { sm: "flex-start" }, whiteSpace: "nowrap" }}>Add</Button>
               </Stack>
             </Stack>
-            <Button variant="outlined" disabled={saving || queue.length >= releaseLimit}
-              sx={{ alignSelf: { sm: "flex-start" } }} onClick={() => setChoosing(true)}>
-              Choose Available Modems
-            </Button>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+              <Button variant="outlined" disabled={saving || queue.length >= releaseLimit}
+                onClick={() => setChoosing(true)}>
+                Choose Available Modems
+              </Button>
+              <Button variant="outlined" disabled={saving} onClick={() => {
+                setPhotoLabel(null);
+                setPhotoResult(null);
+                setReadingPhoto(true);
+              }}>
+                Check Modem Photo
+              </Button>
+            </Stack>
+            {photoLabel && !photoResult && <Typography role="status">Checking inventory…</Typography>}
+            {photoResult && (
+              <Alert severity={photoResult.severity} action={photoResult.serial && (
+                <Button color="inherit" size="small"
+                  disabled={saving || photoAlreadyQueued || queue.length >= releaseLimit}
+                  onClick={() => {
+                    setQueue((previous) => [...previous, { serial: photoResult.serial }]);
+                    setPhotoLabel(null);
+                    setPhotoResult(null);
+                  }}>
+                  {photoAlreadyQueued ? "Already Added" : "Add to Release"}
+                </Button>
+              )}>
+                {photoResult.text}
+              </Alert>
+            )}
             {queue.length > 0 && (
               <Stack direction="row" flexWrap="wrap" gap={1} aria-label="Modems to release">
                 {queue.map((entry) => (
@@ -225,8 +298,8 @@ export default function ModemRelease({ active, brokenOnly = false }) {
                   {data.history.map((entry) => (
                     <TableRow key={entry.serial}>
                       <TableCell>{entry.serial}</TableCell><TableCell>{entry.model}</TableCell>
-                      <TableCell>{entry.technicianName}</TableCell><TableCell>{entry.releasedBy}</TableCell>
-                      <TableCell>{dateFormat.format(new Date(entry.releasedAt))}</TableCell>
+                      <TableCell>{entry.returnedFromCustomer || entry.technicianName}</TableCell><TableCell>{entry.releasedBy}</TableCell>
+                      <TableCell>{entry.releasedAt ? dateFormat.format(new Date(entry.releasedAt)) : "—"}</TableCell>
                       {brokenOnly && <TableCell>{entry.brokenAt && dateFormat.format(new Date(entry.brokenAt))}</TableCell>}
                       <TableCell>
                         {entry.brokenAt ? <Chip size="small" color="error" label="Defective · In Office" /> : "Released"}
@@ -297,6 +370,14 @@ export default function ModemRelease({ active, brokenOnly = false }) {
           </>
         )}
       </Dialog>
+      {active && readingPhoto && (
+        <ModemLabelPhoto applyLabel="Check Inventory"
+          onClose={() => setReadingPhoto(false)}
+          onApply={(details) => {
+            setPhotoLabel(details);
+            setReadingPhoto(false);
+          }} />
+      )}
       {active && choosing && (
         <AvailableModemsDialog
           queuedSerials={queue.map(({ serial }) => serial)}

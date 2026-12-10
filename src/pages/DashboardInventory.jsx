@@ -4,7 +4,7 @@ import {
   TableCell, TableHead, TableRow, Typography
 } from "@mui/material";
 import { Link } from "react-router-dom";
-import API from "../api/api";
+import { inventory as API } from "../api/inventory";
 
 const formatCount = new Intl.NumberFormat("en-PH", { maximumFractionDigits: 3 });
 
@@ -36,7 +36,7 @@ export default function DashboardInventory() {
         {inventory && (
           <>
             <Typography variant="body2" color="text.secondary">
-              {formatCount.format(inventory.modems)} registered modems · {formatCount.format(inventory.modemsBroken ?? 0)} defective in office · {formatCount.format(inventory.supplyTypes)} supply types
+              {formatCount.format(inventory.modems)} registered modems · {formatCount.format(inventory.modemsInstalled ?? 0)} installed · {formatCount.format(inventory.modemsForReceive ?? 0)} for receive · {formatCount.format(inventory.modemsBroken ?? 0)} defective in office · {formatCount.format(inventory.supplyTypes)} supply types
             </Typography>
             <Table size="small" aria-label="Inventory counts" sx={{ mt: 1 }}>
               <TableHead>

@@ -4,7 +4,7 @@ import {
   MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   TextField, Typography
 } from "@mui/material";
-import API from "../api/api";
+import { inventory as API, inventoryError, inventoryRequestId } from "../api/inventory";
 
 const suppliesApi = "/inventory/supplies";
 const units = ["piece", "meter", "box", "roll", "pack", "set"];
@@ -19,6 +19,7 @@ const focusQuantityOnEnter = (event, input) => {
 };
 
 export default function SupplyInventory() {
+  const pendingReceipt = useRef(null);
   const quantityInput = useRef(null);
   const openingQuantityInput = useRef(null);
   const [items, setItems] = useState([]);
@@ -38,8 +39,8 @@ export default function SupplyInventory() {
     setLoadError("");
     API.get(suppliesApi, { signal: controller.signal }).then(({ data }) => {
       if (!controller.signal.aborted) setItems(data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setLoadError("Could not load supplies.");
+    }).catch(error => {
+      if (!controller.signal.aborted) setLoadError(inventoryError(error, "Could not load supplies."));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
@@ -67,7 +68,7 @@ export default function SupplyInventory() {
       setFeedback({ severity: "success", text: `Added ${data.name}.` });
       setRefresh((previous) => previous + 1);
     } catch (error) {
-      setItemError(error.response?.data?.error || "Could not add the item.");
+      setItemError(inventoryError(error, "Could not add the item."));
     } finally {
       setSaving(false);
     }
@@ -79,14 +80,18 @@ export default function SupplyInventory() {
     setSaving(true);
     setFeedback(null);
     try {
-      const { data } = await API.post(suppliesApi + "/receive", {
-        code: selectedItem.code, quantity: Number(receipt.quantity)
-      });
+      const details = { code: selectedItem.code, quantity: Number(receipt.quantity) };
+      const signature = JSON.stringify(details);
+      if (pendingReceipt.current?.signature !== signature) {
+        pendingReceipt.current = { signature, id: inventoryRequestId() };
+      }
+      const { data } = await API.post(suppliesApi + "/receive", { ...details, requestId: pendingReceipt.current.id });
+      pendingReceipt.current = null;
       setReceipt(emptyReceipt);
       setFeedback({ severity: "success", text: `Stock received for ${data.name}. On hand: ${formatQuantity.format(data.quantity)}.` });
       setRefresh((previous) => previous + 1);
     } catch (error) {
-      setFeedback({ severity: "error", text: error.response?.data?.error || "Could not receive stock." });
+      setFeedback({ severity: "error", text: inventoryError(error, "Could not receive stock.") });
     } finally {
       setSaving(false);
     }
@@ -149,7 +154,9 @@ export default function SupplyInventory() {
             }}>Add Item</Button>
           </Stack>
           {loading && <Typography role="status" sx={{ mt: 2 }}>Loading supplies…</Typography>}
-          {loadError && <Alert severity="error" sx={{ mt: 2 }}>{loadError}</Alert>}
+          {loadError && <Alert severity="error" sx={{ mt: 2 }} action={
+            <Button color="inherit" onClick={() => setRefresh(previous => previous + 1)}>Retry</Button>
+          }>{loadError}</Alert>}
           {!loading && !loadError && (visibleItems.length ? (
             <TableContainer sx={{ mt: 2 }}>
               <Table size="small" aria-label="Supply stock">
