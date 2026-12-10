@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
-  Alert, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent,
-  DialogContentText, DialogTitle, Stack, Table, TableBody, TableCell, TableContainer,
+  Alert, Button, Card, CardContent, Checkbox, Chip, Dialog, DialogActions, DialogContent,
+  DialogContentText, DialogTitle, FormControlLabel, Pagination, Stack, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, TextField, Typography
 } from "@mui/material";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
@@ -9,7 +9,8 @@ import API from "../api/api";
 import PageHeader from "../layout/PageHeader";
 
 const gatewayApi = "/android-sms-gateway";
-const emptyRange = { from: "", to: "" };
+const emptyFilters = { search: "", from: "", to: "", sentOnly: false };
+const hasFilters = (values) => values.search || values.from || values.to || values.sentOnly;
 const statusInfo = {
   QUEUED: { label: "Queued", color: "default" },
   CLAIMED: { label: "Claimed", color: "info" },
@@ -33,11 +34,11 @@ const makeResendId = () => {
 };
 
 export default function SmsManager() {
-  const [cursors, setCursors] = useState([null]);
-  const [draft, setDraft] = useState(emptyRange);
-  const [range, setRange] = useState(emptyRange);
+  const [page, setPage] = useState(1);
+  const [draft, setDraft] = useState(emptyFilters);
+  const [filters, setFilters] = useState(emptyFilters);
   const [rows, setRows] = useState([]);
-  const [nextCursor, setNextCursor] = useState(null);
+  const [pagination, setPagination] = useState({ page: 1, count: 0 });
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -49,7 +50,6 @@ export default function SmsManager() {
   const [dialog, setDialog] = useState(null);
   const [resending, setResending] = useState(false);
   const [resendError, setResendError] = useState("");
-  const cursor = cursors[cursors.length - 1];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -58,26 +58,28 @@ export default function SmsManager() {
 
     API.get(gatewayApi + "/jobs", {
       params: {
-        ...(cursor ? { before: cursor } : {}),
-        ...(range.from ? { from: range.from } : {}),
-        ...(range.to ? { to: range.to } : {})
+        page,
+        ...(filters.search ? { search: filters.search } : {}),
+        ...(filters.from ? { from: filters.from } : {}),
+        ...(filters.to ? { to: filters.to } : {}),
+        ...(filters.sentOnly ? { status: "SENT" } : {})
       },
       signal: controller.signal
     }).then(({ data }) => {
       if (controller.signal.aborted) return;
       setRows(data.rows);
-      setNextCursor(data.nextCursor);
+      setPagination({ page: data.page, count: data.totalPages });
     }).catch((err) => {
       if (controller.signal.aborted) return;
       setRows([]);
-      setNextCursor(null);
+      setPagination({ page: 1, count: 0 });
       setError(err.response?.data?.error || "Could not load SMS history.");
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
 
     return () => controller.abort();
-  }, [cursor, range, refreshKey]);
+  }, [page, filters, refreshKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -92,20 +94,20 @@ export default function SmsManager() {
   }, []);
 
   const refresh = () => {
-    setCursors([null]);
+    setPage(1);
     setRefreshKey((key) => key + 1);
   };
 
-  const applyRange = (event) => {
+  const applyFilters = (event) => {
     event.preventDefault();
-    setCursors([null]);
-    setRange({ ...draft });
+    setPage(1);
+    setFilters({ ...draft, search: draft.search.trim() });
   };
 
-  const clearRange = () => {
-    setDraft(emptyRange);
-    setCursors([null]);
-    setRange(emptyRange);
+  const clearFilters = () => {
+    setDraft(emptyFilters);
+    setPage(1);
+    setFilters(emptyFilters);
   };
 
   const saveRetention = async (event) => {
@@ -184,39 +186,54 @@ export default function SmsManager() {
 
       <Card variant="outlined" sx={{ borderRadius: 4 }}>
         <CardContent>
-          <Stack component="form" onSubmit={applyRange} spacing={1.5}
-            direction={{ xs: "column", sm: "row" }} alignItems={{ xs: "stretch", sm: "center" }}>
+          <Stack component="form" onSubmit={applyFilters} spacing={1.5}>
             <TextField
-              type="date"
-              label="Queued from"
+              type="search"
+              label="Search phone number or message"
               size="small"
-              value={draft.from}
-              onChange={(event) => setDraft({ ...draft, from: event.target.value })}
-              InputLabelProps={{ shrink: true }}
-              inputProps={{ max: draft.to || undefined }}
+              value={draft.search}
+              onChange={(event) => setDraft({ ...draft, search: event.target.value })}
+              inputProps={{ maxLength: 1600 }}
             />
-            <TextField
-              type="date"
-              label="Queued through"
-              size="small"
-              value={draft.to}
-              onChange={(event) => setDraft({ ...draft, to: event.target.value })}
-              InputLabelProps={{ shrink: true }}
-              inputProps={{ min: draft.from || undefined }}
-            />
-            <Button type="submit" variant="contained" disabled={loading}>Search</Button>
-            <Button onClick={clearRange} disabled={loading || (!draft.from && !draft.to && !range.from && !range.to)}>
-              Clear
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<RefreshOutlinedIcon />}
-              onClick={refresh}
-              disabled={loading}
-              sx={{ ml: { sm: "auto !important" } }}
-            >
-              Refresh
-            </Button>
+            <Stack direction={{ xs: "column", sm: "row" }} gap={1.5} flexWrap="wrap"
+              alignItems={{ xs: "stretch", sm: "center" }}>
+              <TextField
+                type="date"
+                label="Queued from"
+                size="small"
+                value={draft.from}
+                onChange={(event) => setDraft({ ...draft, from: event.target.value })}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ max: draft.to || undefined }}
+              />
+              <TextField
+                type="date"
+                label="Queued through"
+                size="small"
+                value={draft.to}
+                onChange={(event) => setDraft({ ...draft, to: event.target.value })}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ min: draft.from || undefined }}
+              />
+              <FormControlLabel
+                label="Sent only"
+                control={<Checkbox checked={draft.sentOnly}
+                  onChange={(event) => setDraft({ ...draft, sentOnly: event.target.checked })} />}
+              />
+              <Button type="submit" variant="contained" disabled={loading}>Search</Button>
+              <Button onClick={clearFilters} disabled={loading || (!hasFilters(draft) && !hasFilters(filters))}>
+                Clear
+              </Button>
+              <Button
+                variant="outlined"
+                startIcon={<RefreshOutlinedIcon />}
+                onClick={refresh}
+                disabled={loading}
+                sx={{ ml: { sm: "auto" } }}
+              >
+                Refresh
+              </Button>
+            </Stack>
           </Stack>
         </CardContent>
 
@@ -271,17 +288,13 @@ export default function SmsManager() {
             </TableBody>
           </Table>
         </TableContainer>
-        {(cursors.length > 1 || nextCursor) && (
-          <Stack direction="row" spacing={1} justifyContent="flex-end" alignItems="center" sx={{ p: 2 }}>
-            <Button disabled={loading || cursors.length === 1} onClick={() => {
+        {pagination.count > 1 && (
+          <Stack direction="row" justifyContent="flex-end" sx={{ p: 2 }}>
+            <Pagination count={pagination.count} page={pagination.page} disabled={loading}
+              aria-label="SMS history pages" onChange={(_event, nextPage) => {
               setLoading(true);
-              setCursors((previous) => previous.slice(0, -1));
-            }}>Previous</Button>
-            <Typography variant="body2">Page {cursors.length}</Typography>
-            <Button disabled={loading || !nextCursor} onClick={() => {
-              setLoading(true);
-              setCursors((previous) => [...previous, nextCursor]);
-            }}>Next</Button>
+              setPage(nextPage);
+            }} />
           </Stack>
         )}
       </Card>

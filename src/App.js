@@ -17,6 +17,7 @@ import EmailNotification from "./pages/EmailNotification";
 import ExpenseInput from "./pages/ExpenseInput";
 import EmployeeAbsence from "./pages/EmployeeAbsence";
 import Installation from "./pages/Installation";
+import Inventory from "./pages/Inventory";
 import Login from "./pages/Login";
 import MikrotikChecker from "./pages/MikrotikChecker";
 import MikrotikConnection from "./pages/MikrotikConnection";
@@ -94,6 +95,7 @@ function App() {
 
           <Route element={<RoleRoute allowedRoles={["ADMIN", "CASHIER"]} />}>
             <Route path="/absences" element={<EmployeeAbsence />} />
+            <Route path="/inventory" element={<Inventory />} />
           </Route>
 
           <Route element={<RoleRoute allowedRoles={["ADMIN", "CASHIER"]} />}>

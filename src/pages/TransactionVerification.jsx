@@ -3,13 +3,12 @@ import {
   Alert,
   Box,
   Button,
-  Card,
-  CardContent,
   Checkbox,
   Chip,
   Dialog,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   IconButton,
   Paper,
   Stack,
@@ -470,6 +469,8 @@ async function extractPdfReferences(file, password) {
 export default function TransactionVerification() {
   const uploadInputRef = useRef(null);
   const [records, setRecords] = useState([]);
+  const [pendingDates, setPendingDates] = useState(null);
+  const [loadedDate, setLoadedDate] = useState("");
   const [verifiedDrafts, setVerifiedDrafts] = useState({});
   const [pdfAnalysis, setPdfAnalysis] = useState({});
   const [loading, setLoading] = useState(false);
@@ -497,6 +498,8 @@ export default function TransactionVerification() {
       const params = { date: nextFilterDate };
       const { data } = await API.get("/transaction-verification", { params });
       setRecords(Array.isArray(data?.records) ? data.records : []);
+      setPendingDates(Array.isArray(data?.pendingDates) ? data.pendingDates : null);
+      setLoadedDate(data?.requestedDate || nextFilterDate);
       setVerifiedDrafts({});
       setPdfAnalysis({});
       setError("");
@@ -507,6 +510,11 @@ export default function TransactionVerification() {
     }
   };
 
+  const openPendingDate = (date) => {
+    setFilterDate(date);
+    loadRecords({ filterDate: date });
+  };
+
   useEffect(() => {
     loadRecords();
   }, []);
@@ -515,6 +523,7 @@ export default function TransactionVerification() {
     () => Object.keys(verifiedDrafts).length,
     [verifiedDrafts]
   );
+  const allRecordsSelected = records.length > 0 && selectedCount === records.length;
 
   const matchedCount = useMemo(
     () =>
@@ -533,31 +542,27 @@ export default function TransactionVerification() {
     setSuccess("");
   };
 
-  const handleToggleRecord = (record, checked) => {
-    setVerifiedDrafts((prev) => {
-      const next = { ...prev };
+  const handleToggleRecords = (targetRecords, checked) => {
+    setVerifiedDrafts((previous) => {
+      const next = { ...previous };
 
-      if (!checked) {
-        delete next[record._id];
-        return next;
+      for (const record of targetRecords) {
+        if (!checked) {
+          delete next[record._id];
+        } else if (!next[record._id]) {
+          next[record._id] = {
+            method: String(record.VerificationMethod || record.PaymentMethod || record.MOP || "MANUAL")
+              .trim()
+              .toUpperCase(),
+            source: "MANUAL",
+            reference:
+              normalizeReference(record.VerificationReference) ||
+              normalizeReference(record.MatchReference) ||
+              normalizeReference(record.MOPRef),
+            comment: pdfAnalysis[record._id]?.comment || ""
+          };
+        }
       }
-
-      next[record._id] = {
-        method:
-          prev[record._id]?.method ||
-          String(record.VerificationMethod || record.PaymentMethod || record.MOP || "MANUAL")
-            .trim()
-            .toUpperCase(),
-        source: prev[record._id]?.source || "MANUAL",
-        reference:
-          prev[record._id]?.reference ||
-          normalizeReference(record.VerificationReference) ||
-          normalizeReference(record.MatchReference) ||
-          normalizeReference(record.MOPRef),
-        comment:
-          prev[record._id]?.comment || pdfAnalysis[record._id]?.comment || ""
-      };
-
       return next;
     });
   };
@@ -743,197 +748,191 @@ export default function TransactionVerification() {
     <Box sx={{ p: { xs: 2, md: 3 } }}>
       <PageHeader
         title="Transaction Verification"
-        subtitle="Verify non-cash payment records from the print collection using a password-protected GCash PDF or manual approval."
         action={
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.2}>
-            <Button
-              variant="outlined"
-              startIcon={<ReplayOutlinedIcon />}
-              onClick={loadRecords}
-              disabled={loading || processingPdf || saving}
-            >
-              Refresh
-            </Button>
-            <Button
-              variant="contained"
-              startIcon={<TaskAltOutlinedIcon />}
-              onClick={handleProceed}
-              disabled={!selectedCount || loading || processingPdf || saving}
-            >
-              Proceed
-            </Button>
-          </Stack>
+          <Button
+            variant="outlined"
+            startIcon={<ReplayOutlinedIcon />}
+            onClick={loadRecords}
+            disabled={loading || processingPdf || saving}
+          >
+            Refresh
+          </Button>
         }
       />
 
-      <Stack spacing={2.5}>
-        {error ? <Alert severity="error">{error}</Alert> : null}
-        {success ? <Alert severity="success">{success}</Alert> : null}
-        {pdfSummary ? <Alert severity="info">{pdfSummary}</Alert> : null}
+      <Stack spacing={2}>
+        {error && <Alert severity="error">{error}</Alert>}
+        {success && <Alert severity="success">{success}</Alert>}
 
-        <Stack direction={{ xs: "column", lg: "row" }} spacing={2}>
-          <Card sx={{ flex: 1, borderRadius: 4, boxShadow: "0 14px 30px rgba(15, 23, 42, 0.08)" }}>
-            <CardContent>
-              <Typography sx={{ fontWeight: 700, color: "#0f172a", mb: 0.5 }}>
+        <Stack spacing={2}>
+          <Paper variant="outlined" component="section" aria-labelledby="verification-dates-title"
+            sx={{ p: { xs: 1.75, sm: 2 }, borderRadius: 3 }}>
+            <Stack spacing={1.5}>
+              <Typography id="verification-dates-title" component="h2" variant="subtitle1" fontWeight={700}>
                 Pending Non-Cash Transactions
               </Typography>
-              <Typography sx={{ color: "#64748b", fontSize: 14 }}>
-                {loading
-                  ? "Loading pending records..."
-                  : `${records.length} payment record(s) still waiting for verification for ${filterDate}.`}
-              </Typography>
-            </CardContent>
-          </Card>
-
-          <Card sx={{ flex: 1, borderRadius: 4, boxShadow: "0 14px 30px rgba(15, 23, 42, 0.08)" }}>
-            <CardContent>
-              <Typography sx={{ fontWeight: 700, color: "#0f172a", mb: 0.5 }}>
-                Ready To Proceed
-              </Typography>
-              <Typography sx={{ color: "#64748b", fontSize: 14 }}>
-                {selectedCount} selected, with {matchedCount} auto-matched from the uploaded PDF.
-              </Typography>
-            </CardContent>
-          </Card>
-        </Stack>
-
-        <Paper
-          sx={{
-            p: { xs: 2, md: 2.5 },
-            borderRadius: 4,
-            border: "1px solid #dbe4ee",
-            boxShadow: "0 14px 30px rgba(15, 23, 42, 0.06)"
-          }}
-        >
-          <Stack spacing={2}>
-            <Box>
-              <Typography sx={{ fontWeight: 700, color: "#0f172a" }}>
-                Verification Date Filter
-              </Typography>
-              <Typography sx={{ color: "#64748b", fontSize: 14, mt: 0.5 }}>
-                Review unverified non-cash payments for the selected date. The page defaults to today.
-              </Typography>
-            </Box>
-
-            <Stack
-              direction={{ xs: "column", md: "row" }}
-              spacing={1.5}
-              alignItems={{ xs: "stretch", md: "center" }}
-            >
-              <TextField
-                label="Payment Date"
-                type="date"
-                value={filterDate}
-                onChange={(event) => setFilterDate(event.target.value)}
-                InputLabelProps={{ shrink: true }}
-                sx={{ minWidth: { xs: "100%", md: 220 } }}
-              />
-
-              <Button
-                variant="contained"
-                onClick={() => loadRecords({ filterDate })}
-                disabled={loading || processingPdf || saving || !filterDate}
+              <Stack
+                component="form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (filterDate && !loading && !processingPdf && !saving) loadRecords({ filterDate });
+                }}
+                direction={{ xs: "column", sm: "row" }}
+                spacing={1}
               >
-                Apply Filter
-              </Button>
-            </Stack>
-          </Stack>
-        </Paper>
+                <TextField
+                  label="Payment Date"
+                  type="date"
+                  size="small"
+                  fullWidth
+                  value={filterDate}
+                  onChange={(event) => setFilterDate(event.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  sx={{ maxWidth: { sm: 260 } }}
+                />
+                <Button type="submit" variant="outlined" sx={{ flexShrink: 0 }}
+                  disabled={loading || processingPdf || saving || !filterDate}>
+                  Apply Filter
+                </Button>
+              </Stack>
 
-        <Paper
-          sx={{
-            p: { xs: 2, md: 2.5 },
-            borderRadius: 4,
-            border: "1px solid #dbe4ee",
-            boxShadow: "0 14px 30px rgba(15, 23, 42, 0.06)"
-          }}
-        >
-          <Stack spacing={2}>
-            <Box>
-              <Typography sx={{ fontWeight: 700, color: "#0f172a" }}>
-                GCash PDF Checker
-              </Typography>
-              <Typography sx={{ color: "#64748b", fontSize: 14, mt: 0.5 }}>
-                Upload the GCash transaction history PDF, enter the PDF password, and match the reference numbers against pending print records.
-              </Typography>
-            </Box>
-
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1.5}>
-              <Button
-                variant="outlined"
-                startIcon={<UploadFileOutlinedIcon />}
-                onClick={() => uploadInputRef.current?.click()}
-              >
-                {pdfFile ? "Change PDF" : "Upload PDF"}
-              </Button>
-              <input
-                ref={uploadInputRef}
-                type="file"
-                accept="application/pdf"
-                hidden
-                onChange={handleSelectFile}
-              />
-
-              <TextField
-                label="PDF Password"
-                type="password"
-                value={pdfPassword}
-                onChange={(event) => setPdfPassword(event.target.value)}
-                sx={{ minWidth: { xs: "100%", md: 240 } }}
-              />
-
-              <Button
-                variant="contained"
-                startIcon={<PublishedWithChangesOutlinedIcon />}
-                onClick={handleProcessPdf}
-                disabled={!pdfFile || processingPdf || saving}
-              >
-                {processingPdf ? "Checking..." : "Check PDF"}
-              </Button>
-            </Stack>
-
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ xs: "flex-start", md: "center" }}>
-              <Chip
-                label={pdfFile ? pdfFile.name : "No PDF selected yet"}
-                color={pdfFile ? "primary" : "default"}
-                variant={pdfFile ? "filled" : "outlined"}
-              />
-              <Chip
-                label={`${pdfReferences.length} reference(s) found`}
-                variant="outlined"
-              />
-            </Stack>
-          </Stack>
-        </Paper>
-
-        <Paper
-          sx={{
-            borderRadius: 4,
-            border: "1px solid #dbe4ee",
-            overflow: "hidden",
-            boxShadow: "0 14px 30px rgba(15, 23, 42, 0.06)"
-          }}
-        >
-          <Box sx={{ px: 2.5, py: 2, borderBottom: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <Stack
-              direction={{ xs: "column", md: "row" }}
-              spacing={1}
-              justifyContent="space-between"
-              alignItems={{ xs: "flex-start", md: "center" }}
-            >
-              <Box>
-                <Typography sx={{ fontWeight: 700, color: "#0f172a" }}>
-                  Pending Print Records
+              {pendingDates?.length > 0 && (
+                <TableContainer sx={{ maxHeight: 192 }}>
+                  <Table size="small" stickyHeader aria-label="Pending verification by payment date">
+                    <TableHead>
+                      <TableRow>
+                        <TableCell>Payment Date</TableCell>
+                        <TableCell align="right">Pending</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {pendingDates.map(({ date, count }) => (
+                        <TableRow key={date} selected={loadedDate === date} hover>
+                          <TableCell sx={{ py: 0.25 }}>
+                            <Button
+                              size="small"
+                              sx={{ fontVariantNumeric: "tabular-nums" }}
+                              aria-current={loadedDate === date ? "date" : undefined}
+                              onClick={() => openPendingDate(date)}
+                              disabled={loading || processingPdf || saving}
+                            >
+                              {date}
+                            </Button>
+                          </TableCell>
+                          <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums" }}>{count}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              )}
+              {pendingDates?.length === 0 && (
+                <Typography variant="body2" color="text.secondary">
+                  No pending payment dates from September 2026 onward.
                 </Typography>
-                <Typography sx={{ color: "#64748b", fontSize: 14, mt: 0.5 }}>
-                  Manual verification is available with the checkbox. Rows matched from the PDF are highlighted in green, while amount mismatches are highlighted in orange with the PDF amount comment.
+              )}
+            </Stack>
+          </Paper>
+
+          <Paper variant="outlined" component="section" aria-labelledby="verification-pdf-title"
+            sx={{ p: { xs: 1.75, sm: 2 }, borderRadius: 3 }}>
+            <Stack spacing={1.5}>
+              <Box>
+                <Typography id="verification-pdf-title" component="h2" variant="subtitle1" fontWeight={700}>
+                  GCash PDF Checker
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Upload a GCash statement to match payments for the selected date.
                 </Typography>
               </Box>
-              <Typography sx={{ fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
-                Display Count: {records.length}
-              </Typography>
+
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                <Button
+                  variant="outlined"
+                  sx={{ flexShrink: 0 }}
+                  startIcon={<UploadFileOutlinedIcon />}
+                  onClick={() => uploadInputRef.current?.click()}
+                  disabled={processingPdf || saving}
+                >
+                  {pdfFile ? "Change PDF" : "Upload PDF"}
+                </Button>
+                <input ref={uploadInputRef} type="file" accept="application/pdf" hidden onChange={handleSelectFile} />
+                <TextField
+                  label="PDF Password"
+                  type="password"
+                  size="small"
+                  fullWidth
+                  value={pdfPassword}
+                  onChange={(event) => setPdfPassword(event.target.value)}
+                  sx={{ maxWidth: { sm: 300 } }}
+                />
+                <Button
+                  variant="contained"
+                  sx={{ flexShrink: 0 }}
+                  startIcon={<PublishedWithChangesOutlinedIcon />}
+                  onClick={handleProcessPdf}
+                  disabled={!pdfFile || loading || processingPdf || saving}
+                >
+                  {processingPdf ? "Checking..." : "Check PDF"}
+                </Button>
+              </Stack>
+
+              {pdfFile && (
+                <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
+                  <Chip label={pdfFile.name} size="small" variant="outlined" sx={{ maxWidth: "100%" }} />
+                  {pdfReferences.length > 0 && (
+                    <Chip label={`${pdfReferences.length} references found`} size="small" variant="outlined" />
+                  )}
+                </Stack>
+              )}
+              {pdfSummary && <Alert severity="info">{pdfSummary}</Alert>}
             </Stack>
-          </Box>
+          </Paper>
+        </Stack>
+
+        <Paper variant="outlined" component="section" aria-labelledby="verification-records-title"
+          sx={{ borderRadius: 3, overflow: "hidden" }}>
+          <Stack
+            direction={{ xs: "column", md: "row" }}
+            spacing={1.5}
+            justifyContent="space-between"
+            alignItems={{ xs: "stretch", md: "center" }}
+            sx={{ px: { xs: 1.75, sm: 2 }, py: 1.5, borderBottom: "1px solid #e2e8f0", bgcolor: "#f8fafc" }}
+          >
+            <Box>
+              <Typography id="verification-records-title" component="h2" variant="subtitle1" fontWeight={700}>
+                Pending Payment Records
+              </Typography>
+              <Typography variant="body2" color="text.secondary" role="status">
+                {loading ? "Loading payments..." : loadedDate && `${records.length} pending for ${loadedDate}`}
+              </Typography>
+            </Box>
+            <Stack direction="row" useFlexGap flexWrap="wrap" gap={1} alignItems="center">
+              <FormControlLabel
+                sx={{ m: 0, whiteSpace: "nowrap" }}
+                label="Select All"
+                control={
+                  <Checkbox
+                    size="small"
+                    checked={allRecordsSelected}
+                    indeterminate={selectedCount > 0 && !allRecordsSelected}
+                    disabled={!records.length || loading || processingPdf || saving}
+                    onChange={(event) => handleToggleRecords(records, event.target.checked)}
+                  />
+                }
+              />
+              <Chip label={`${selectedCount} selected`} size="small" variant="outlined" />
+              {matchedCount > 0 && <Chip label={`${matchedCount} PDF matched`} size="small" color="success" />}
+              <Button
+                variant="contained"
+                startIcon={<TaskAltOutlinedIcon />}
+                onClick={handleProceed}
+                disabled={!selectedCount || loading || processingPdf || saving}
+              >
+                Proceed
+              </Button>
+            </Stack>
+          </Stack>
 
           <Box sx={{ display: { xs: "grid", md: "none" }, gap: 1.25, p: 1.25 }}>
             {!records.length ? (
@@ -977,7 +976,7 @@ export default function TransactionVerification() {
                         </Box>
                         <Checkbox
                           checked={isSelected}
-                          onChange={(event) => handleToggleRecord(record, event.target.checked)}
+                          onChange={(event) => handleToggleRecords([record], event.target.checked)}
                         />
                       </Stack>
                       <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 0.75 }}>
@@ -1086,7 +1085,7 @@ export default function TransactionVerification() {
                       <TableCell padding="checkbox">
                         <Checkbox
                           checked={isSelected}
-                          onChange={(event) => handleToggleRecord(record, event.target.checked)}
+                          onChange={(event) => handleToggleRecords([record], event.target.checked)}
                         />
                       </TableCell>
                       <TableCell>{record.ClientName || "-"}</TableCell>

@@ -36,6 +36,7 @@ const defaultForm = {
   NetworkPrinterPort: "9100",
   EnablePrinting: true,
   UseDirectPrint: true,
+  UseQzTray: true,
   ShowSubscriptionCover: true,
   ShowContactNumber: true,
   ShowReference: true,
@@ -590,6 +591,7 @@ const openTestReceiptPrint = (config) => {
 export default function PrintReceipt() {
   const [form, setForm] = useState(defaultForm);
   const [loading, setLoading] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -636,7 +638,7 @@ export default function PrintReceipt() {
     }
   };
 
-  const handleTestPrint = async () => {
+  const handleTestPrint = async (useServer = false) => {
     setError("");
     setSuccess("");
 
@@ -645,9 +647,14 @@ export default function PrintReceipt() {
       return;
     }
 
-    if (form.UseDirectPrint) {
+    if (useServer || form.UseDirectPrint) {
+      setTesting(true);
       try {
-        await tryDirectTestPrint(form);
+        if (useServer || form.UseQzTray === false) {
+          await API.post("/print-receipt/server/test");
+        } else {
+          await tryDirectTestPrint(form);
+        }
         setSuccess("Test receipt sent to the configured Xprinter.");
         return;
       } catch (err) {
@@ -656,8 +663,10 @@ export default function PrintReceipt() {
             err.message ||
             "Direct print failed. Please check QZ Tray, certificate, and printer name."
         );
-        return;
+      } finally {
+        setTesting(false);
       }
+      return;
     }
 
     openTestReceiptPrint(form);
@@ -843,7 +852,24 @@ export default function PrintReceipt() {
                       }
                     />
                   }
-                  label="Use Direct Print (QZ Tray)"
+                  label="Use Direct Print"
+                />
+
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={form.UseQzTray}
+                      disabled={!form.UseDirectPrint}
+                      onChange={(event) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          UseQzTray: event.target.checked,
+                          PrinterConnectionType: event.target.checked ? prev.PrinterConnectionType : "NETWORK"
+                        }))
+                      }
+                    />
+                  }
+                  label={form.UseQzTray ? "Use QZ Tray (on)" : "Use QZ Tray (off · Server Printer)"}
                 />
 
                 <FormControlLabel
@@ -973,12 +999,24 @@ export default function PrintReceipt() {
                 </Typography>
               </Box>
 
-              <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1.5 }}>
+              <Box sx={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 1.5 }}>
+                {form.UseQzTray && isNetworkPrinter(form) && (
+                  <Button
+                    type="button"
+                    variant="outlined"
+                    disabled={loading || testing}
+                    onClick={() => handleTestPrint(true)}
+                    sx={{ textTransform: "none", fontWeight: 700 }}
+                  >
+                    Test Server Printer
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outlined"
                   startIcon={<PrintOutlinedIcon />}
-                  onClick={handleTestPrint}
+                  disabled={loading || testing}
+                  onClick={() => handleTestPrint()}
                   sx={{ textTransform: "none", fontWeight: 700 }}
                 >
                   Test Print
@@ -987,7 +1025,7 @@ export default function PrintReceipt() {
                   type="submit"
                   variant="contained"
                   startIcon={<SaveOutlinedIcon />}
-                  disabled={loading}
+                  disabled={loading || testing}
                   sx={{ textTransform: "none", fontWeight: 700 }}
                 >
                   {loading ? "Saving..." : "Save Receipt Design"}

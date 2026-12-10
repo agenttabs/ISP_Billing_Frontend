@@ -135,7 +135,7 @@ export default function SmsProviderSettings() {
               }}>
                 <TextField label="Test phone number" type="tel" size="small" value={number} required
                   onChange={(event) => setNumber(event.target.value)} disabled={busy} />
-                <TextField label="Test message" size="small" value={message} required
+                <TextField label="Test message" size="small" value={message} required multiline minRows={3} maxRows={8}
                   onChange={(event) => setMessage(event.target.value)} disabled={busy} inputProps={{ maxLength: 1600 }} />
                 <Button type="submit" variant="outlined" sx={{ alignSelf: "flex-start" }}
                   disabled={busy || !settings.androidConfigured || !number.trim() || !message.trim()}>

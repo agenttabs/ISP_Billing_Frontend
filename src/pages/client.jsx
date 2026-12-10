@@ -1085,6 +1085,16 @@ const tryAutoPrintToXprinter = async (receiptData) => {
   await qz.print(config, data);
 };
 
+const printReceiptDirectly = async (receiptData, receiptId) => {
+  if (receiptData.receiptConfig?.UseQzTray === false) {
+    if (!receiptId) throw new Error("Server printing requires a saved receipt.");
+    await API.post(`/print-receipt/server/${encodeURIComponent(receiptId)}`);
+    return;
+  }
+
+  await tryAutoPrintToXprinter(receiptData);
+};
+
 const looksLikeDateOrTimeReference = (value) => {
   const normalized = String(value || "").replace(/[^\d]/g, "");
 
@@ -4703,7 +4713,7 @@ function ClientList() {
 
     if (latestReceiptConfig?.UseDirectPrint) {
       try {
-        await tryAutoPrintToXprinter(receiptPayload);
+        await printReceiptDirectly(receiptPayload, row._id);
         return;
       } catch (printError) {
         console.error("PAYMENT HISTORY REPRINT ERROR:", printError.message || printError);
@@ -4976,6 +4986,9 @@ function ClientList() {
         AccountName: paymentClient.AccountName || "",
         AccountNumber: paymentClient.AccountNumber || "",
         ClientName: paymentClient.ClientName || "",
+        ContactNumber: paymentForm.ContactNumber || paymentClient.ContactNumber || "",
+        PlanAmount: reconnectPlan ? getPlanPrice(reconnectPlan) : paymentClient.AmountDue,
+        Notes: paymentForm.Notes || "",
         Address: paymentClient.Address || "",
         ConnectionType: paymentClient.ConnectionType || "FIBER OPTIC",
         NetPlan: transactionNetPlan,
@@ -5189,7 +5202,7 @@ function ClientList() {
         try {
           if (latestReceiptConfig?.UseDirectPrint) {
             try {
-              await tryAutoPrintToXprinter(receiptPayload);
+              await printReceiptDirectly(receiptPayload, createdTransactionId);
             } catch (printError) {
               console.error("XPRINTER AUTO PRINT ERROR:", printError.message || printError);
               showMessage(

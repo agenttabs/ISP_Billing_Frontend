@@ -47,6 +47,7 @@ import {
   FmdGoodOutlined,
   HistoryOutlined,
   EventBusyOutlined,
+  Inventory2Outlined,
   ExpandLess,
   ExpandMore
 } from "@mui/icons-material";
@@ -86,7 +87,8 @@ export default function Sidebar() {
     { text: "Dashboard", path: "/", icon: <Dashboard />, roles: ["ADMIN", "CASHIER"] },
     { text: "Clients", path: "/clients", icon: <People />, roles: ["ADMIN", "CASHIER"] },
     { text: "Client View", path: "/technician/clients", icon: <People />, roles: ["ADMIN", "TECHNICIAN"] },
-    { text: "Attendance", path: "/absences", icon: <EventBusyOutlined />, roles: ["ADMIN", "CASHIER"] }
+    { text: "Attendance", path: "/absences", icon: <EventBusyOutlined />, roles: ["ADMIN", "CASHIER"] },
+    { text: "Inventory", path: "/inventory", icon: <Inventory2Outlined />, roles: ["ADMIN", "CASHIER"] }
   ].filter((item) => item.roles.includes(userType));
 
   const reportMenu = [

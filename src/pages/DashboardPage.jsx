@@ -33,6 +33,7 @@ import ReceiptLongOutlinedIcon from "@mui/icons-material/ReceiptLongOutlined";
 import API from "../api/api";
 import { useAuth } from "../context/auth.context";
 import PageHeader from "../layout/PageHeader";
+import DashboardInventory from "./DashboardInventory";
 
 const statCards = [
   {
@@ -159,6 +160,16 @@ const statCards = [
     emptyMessage: "No expense found for today.",
     listType: "expense",
     countLabel: "expense record(s)"
+  },
+  {
+    group: "Collection Today",
+    key: "cashOnHand",
+    title: "Cash on Hand",
+    icon: <AccountBalanceWalletOutlinedIcon />,
+    color: "#0f766e",
+    format: "currency",
+    cashierOnly: true,
+    description: "Cash collected today minus expenses today"
   }
 ];
 
@@ -277,9 +288,8 @@ export default function DashboardPage() {
   const visibleGroupOrder = groupOrder.filter((groupName) =>
     canViewDashboardGroup(groupName, userType)
   );
-  const [summary, setSummary] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [summary, setSummary] = useState({});
+  const [loadErrors, setLoadErrors] = useState({});
   const [listDialogOpen, setListDialogOpen] = useState(false);
   const [listLoading, setListLoading] = useState(false);
   const [listRows, setListRows] = useState([]);
@@ -290,55 +300,50 @@ export default function DashboardPage() {
   const [cashierEarningsRows, setCashierEarningsRows] = useState([]);
 
   useEffect(() => {
-    const loadSummary = async () => {
-      try {
-        setLoading(true);
-        const [
-          dashboardSummaryResponse,
-          earningsResponse,
-          expenseTodayResponse,
-          disconnectionResponse,
-          dueTodayResponse,
-          pastDueResponse
-        ] = await Promise.all([
-          userType === "CASHIER" ? Promise.resolve({ data: {} }) : API.get("/dashboard/summary"),
-          userType === "CASHIER" ? API.get("/earnings") : Promise.resolve({ data: [] }),
-          userType === "ADMIN" || userType === "CASHIER"
-            ? API.get("/dashboard/expenses-today")
-            : Promise.resolve({ data: { amount: 0, total: 0 } }),
-          userType === "CASHIER" ? API.get("/dashboard/disconnection-today") : Promise.resolve({ data: { total: 0 } }),
-          userType === "CASHIER" ? API.get("/dashboard/due-today") : Promise.resolve({ data: { total: 0 } }),
-          userType === "CASHIER" ? API.get("/dashboard/past-due-unpaid") : Promise.resolve({ data: { total: 0 } })
-        ]);
-        const dashboardSummary = dashboardSummaryResponse?.data || {};
-        const earningsRows = Array.isArray(earningsResponse?.data)
-          ? earningsResponse.data
-          : [];
+    if (!userType) return;
+    const controller = new AbortController();
+    setSummary({});
+    setCashierEarningsRows([]);
+    setLoadErrors({});
 
-        setCashierEarningsRows(earningsRows);
-        setSummary({
-          ...dashboardSummary,
-          expenseToday: Number(expenseTodayResponse?.data?.amount || 0),
-          expenseTodayRecords: Number(expenseTodayResponse?.data?.total || 0),
-          ...(userType === "CASHIER"
-            ? {
-                ...buildCollectionSummaryFromEarnings(earningsRows),
-                forDisconnectionToday: Number(disconnectionResponse?.data?.total || 0),
-                dueToday: Number(dueTodayResponse?.data?.total || 0),
-                pastDueUnpaid: Number(pastDueResponse?.data?.total || 0)
-              }
-            : {})
-        });
-        setError("");
+    const load = async (section, path, params, getValues) => {
+      try {
+        const { data } = await API.get(path, { params, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const values = getValues(data);
+        setSummary((previous) => ({ ...previous, ...values }));
       } catch (err) {
-        setError(err.response?.data?.error || "Failed to load dashboard.");
-      } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          const message = err.response?.data?.error;
+          setLoadErrors((previous) => ({ ...previous, [section]: message || "Request failed." }));
+        }
       }
     };
 
-    loadSummary();
-  }, [userType]);
+    load("Overview", "/dashboard/summary", undefined, (data) => {
+      if (userType !== "CASHIER") return data;
+      const { forDisconnectionToday, dueToday, pastDueUnpaid } = data;
+      return { forDisconnectionToday, dueToday, pastDueUnpaid };
+    });
+    if (userType === "CASHIER") {
+      load("Collections", "/earnings", { view: "dashboard" }, (data) => {
+        const rows = Array.isArray(data) ? data : [];
+        setCashierEarningsRows(rows);
+        return buildCollectionSummaryFromEarnings(rows);
+      });
+    }
+    if (userType === "ADMIN" || userType === "CASHIER") {
+      load("Expenses", "/dashboard/expenses-today", { summaryOnly: "1" }, (data) => ({
+        expenseToday: Number(data.amount || 0),
+        expenseTodayRecords: Number(data.total || 0)
+      }));
+    }
+    return () => controller.abort();
+  }, [userType, user?.id, user?.username]);
+
+  const cashOnHand = summary.cashPayment != null && summary.expenseToday != null
+    ? (Math.round(summary.cashPayment * 100) - Math.round(summary.expenseToday * 100)) / 100
+    : null;
 
   const openListDialog = async (card) => {
     try {
@@ -384,31 +389,31 @@ export default function DashboardPage() {
         }
       />
 
-      {error ? <Alert severity="error">{error}</Alert> : null}
+      {Object.entries(loadErrors).map(([section, message]) => (
+        <Alert key={section} severity="error">{section} could not load. {message}</Alert>
+      ))}
 
-      {loading ? (
-        <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
-          <CircularProgress />
-        </Box>
-      ) : (
-        <Stack spacing={2.25}>
-          {visibleGroupOrder.map((groupName) =>
-            groupedStatCards[groupName]?.length ? (
-              <Box key={groupName}>
-                <Typography
-                  sx={{
-                    mb: 1.25,
-                    fontSize: "0.88rem",
-                    fontWeight: 700,
-                    letterSpacing: "0.02em",
-                    color: "#475569",
-                    textTransform: "uppercase"
-                  }}
-                >
-                  {groupName}
-                </Typography>
-                <Grid container spacing={2}>
-                  {groupedStatCards[groupName].map((card) => (
+      <Stack spacing={2.25}>
+        {visibleGroupOrder.map((groupName) =>
+          groupedStatCards[groupName]?.length ? (
+            <Box key={groupName}>
+              <Typography
+                sx={{
+                  mb: 1.25,
+                  fontSize: "0.88rem",
+                  fontWeight: 700,
+                  letterSpacing: "0.02em",
+                  color: "#475569",
+                  textTransform: "uppercase"
+                }}
+              >
+                {groupName}
+              </Typography>
+              <Grid container spacing={2}>
+                {groupedStatCards[groupName].filter((card) => !card.cashierOnly || userType === "CASHIER").map((card) => {
+                  const value = card.key === "cashOnHand" ? cashOnHand : summary[card.key];
+                  const canOpen = card.clickable && value != null;
+                  return (
                     <Grid
                       item
                       xs={12}
@@ -418,14 +423,14 @@ export default function DashboardPage() {
                     >
                       <Card sx={{ borderRadius: 3, height: "100%" }}>
                         <ButtonBase
-                          onClick={card.clickable ? () => openListDialog(card) : undefined}
+                          onClick={canOpen ? () => openListDialog(card) : undefined}
                           sx={{
                             width: "100%",
                             height: "100%",
                             display: "block",
                             textAlign: "left",
                             borderRadius: 3,
-                            cursor: card.clickable ? "pointer" : "default"
+                            cursor: canOpen ? "pointer" : "default"
                           }}
                         >
                           <CardContent sx={{ p: 2.25 }}>
@@ -435,16 +440,19 @@ export default function DashboardPage() {
                                   {card.title}
                                 </Typography>
                                 <Typography variant="h4" sx={{ fontWeight: 700, lineHeight: 1.05 }}>
-                                  {card.format === "currency"
-                                    ? formatCurrency(summary?.[card.key] ?? 0)
-                                    : summary?.[card.key] ?? 0}
+                                  {value == null ? "—" : card.format === "currency" ? formatCurrency(value) : value}
                                 </Typography>
-                                {card.countKey ? (
+                                {card.description && (
+                                  <Typography sx={{ mt: 0.75, fontSize: "0.76rem", color: "#64748b" }}>
+                                    {card.description}
+                                  </Typography>
+                                )}
+                                {card.countKey && value != null ? (
                                   <Typography sx={{ mt: 0.75, fontSize: "0.76rem", color: "#64748b" }}>
                                     {summary?.[card.countKey] ?? 0} {card.countLabel || "client(s) paid"}
                                   </Typography>
                                 ) : null}
-                                {card.clickable ? (
+                                {canOpen ? (
                                   <Typography sx={{ mt: 0.75, fontSize: "0.76rem", color: "#64748b" }}>
                                     Click to view list
                                   </Typography>
@@ -471,13 +479,15 @@ export default function DashboardPage() {
                         </ButtonBase>
                       </Card>
                     </Grid>
-                  ))}
-                </Grid>
-              </Box>
-            ) : null
-          )}
-        </Stack>
-      )}
+                  );
+                })}
+              </Grid>
+            </Box>
+          ) : null
+        )}
+      </Stack>
+
+      {["ADMIN", "CASHIER"].includes(userType) && <DashboardInventory />}
 
       <Dialog open={listDialogOpen} onClose={() => setListDialogOpen(false)} fullWidth maxWidth="lg">
         <DialogTitle sx={{ pb: 1.25 }}>{listDialogTitle || "Client List"}</DialogTitle>

@@ -91,23 +91,28 @@ const getFiberStatusColor = (value) => {
 };
 
 const parseOltPortParts = (value) => {
-  const match = String(value || "").match(/^((?:gpon|epon))-onu_(\d+)\/(\d+)\/(\d+):(\d+)$/i);
-  if (!match) {
-    return {
-      channel: "",
-      board: "",
-      port: "",
-      onuId: ""
-    };
-  }
+  const match = String(value || "").trim().match(/^(?:(gpon|epon)-(?:onu|olt)_)?\d+\/(\d+)\/(\d+)(?::(\d+))?$/i);
+  return match ? {
+    technology: match[1]?.toUpperCase() || "",
+    board: match[2],
+    port: match[3],
+    onuId: match[4] || ""
+  } : null;
+};
 
+const getOnuLocation = (row = {}) => {
+  const location = parseOltPortParts(row.oltPort) || parseOltPortParts(row.ponPort);
   return {
-    channel: match[1].toUpperCase(),
-    board: match[3],
-    port: match[4],
-    onuId: match[5]
+    board: location?.board || "",
+    port: location?.port || "",
+    onuId: location?.onuId || "",
+    technology: String(row.technology || "").trim().toUpperCase() || location?.technology || ""
   };
 };
+
+const getLocationOptions = (rows, field) =>
+  [...new Set(rows.map((row) => row.location[field]).filter(Boolean))]
+    .sort((a, b) => Number(a) - Number(b));
 
 export default function OltOnuStatus() {
   const [tab, setTab] = useState("all");
@@ -117,6 +122,8 @@ export default function OltOnuStatus() {
     EPON: true
   });
   const [source, setSource] = useState("dump");
+  const [boardFilter, setBoardFilter] = useState("");
+  const [portFilter, setPortFilter] = useState("");
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(50);
   const [rows, setRows] = useState([]);
@@ -150,6 +157,7 @@ export default function OltOnuStatus() {
         }
       });
       setRows(data?.rows || []);
+      setPage(0);
       setSummary(data?.summary || null);
       setGeneratedAt(data?.generatedAt || "");
       setCached(Boolean(data?.cached));
@@ -168,13 +176,25 @@ export default function OltOnuStatus() {
     }
   };
 
-  const searchedRows = useMemo(() => {
-    const tabRows = filterRowsByTab(rows, tab).filter((row) => {
-      const technology = String(row.technology || "").toUpperCase();
-      if (technology === "GPON") return technologyFilter.GPON;
-      if (technology === "EPON") return technologyFilter.EPON;
+  const technologyRows = useMemo(() => rows
+    .map((row) => ({ ...row, location: getOnuLocation(row) }))
+    .filter(({ location }) => {
+      if (location.technology === "GPON") return technologyFilter.GPON;
+      if (location.technology === "EPON") return technologyFilter.EPON;
       return technologyFilter.GPON || technologyFilter.EPON;
-    });
+    }), [rows, technologyFilter]);
+
+  const boardOptions = useMemo(() => getLocationOptions(technologyRows, "board"), [technologyRows]);
+  const selectedBoard = boardOptions.includes(boardFilter) ? boardFilter : "";
+  const boardRows = useMemo(() => selectedBoard
+    ? technologyRows.filter((row) => row.location.board === selectedBoard)
+    : technologyRows, [technologyRows, selectedBoard]);
+  const portOptions = useMemo(() => getLocationOptions(boardRows, "port"), [boardRows]);
+  const selectedPort = portOptions.includes(portFilter) ? portFilter : "";
+
+  const searchedRows = useMemo(() => {
+    const tabRows = filterRowsByTab(boardRows, tab)
+      .filter((row) => !selectedPort || row.location.port === selectedPort);
     const keyword = String(search || "").trim().toUpperCase();
 
     if (!keyword) return tabRows;
@@ -182,7 +202,7 @@ export default function OltOnuStatus() {
     return tabRows.filter((row) =>
       [
         row.status,
-        row.technology,
+        row.location.technology,
         row.name,
         row.authInfo,
         row.macAddress,
@@ -199,7 +219,7 @@ export default function OltOnuStatus() {
         .join(" ")
         .includes(keyword)
     );
-  }, [rows, search, tab, technologyFilter]);
+  }, [boardRows, search, selectedPort, tab]);
   const visibleRows = useMemo(
     () => searchedRows.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage),
     [page, rowsPerPage, searchedRows]
@@ -220,6 +240,8 @@ export default function OltOnuStatus() {
       ...current,
       [technology]: event.target.checked
     }));
+    setBoardFilter("");
+    setPortFilter("");
     setPage(0);
   };
 
@@ -298,7 +320,7 @@ export default function OltOnuStatus() {
     setVlanLoading(false);
   };
 
-  const selectedPortParts = parseOltPortParts(selectedRow?.oltPort);
+  const selectedPortParts = selectedRow?.location || {};
   const isSelectedPending = String(selectedRow?.status || "").toUpperCase().includes("PENDING");
   const handleAuthorizeValueChange = (field) => (event) => {
     setAuthorizeValues((current) => ({
@@ -329,8 +351,7 @@ export default function OltOnuStatus() {
       title: "OLT Location",
       accent: "#7c3aed",
       items: [
-        ["Type", selectedRow?.technology || "-"],
-        ["Channel", selectedPortParts.channel || selectedRow?.technology || "-"],
+        ["PON Type", selectedPortParts.technology || "-"],
         ["Board", selectedPortParts.board || "-"],
         ["Port", selectedPortParts.port || "-"],
         ["ONU ID", selectedPortParts.onuId || "-"],
@@ -400,6 +421,8 @@ export default function OltOnuStatus() {
               onChange={(_event, value) => {
                 if (!value) return;
                 setSource(value);
+                setBoardFilter("");
+                setPortFilter("");
                 setRows([]);
                 setSummary(null);
                 setGeneratedAt("");
@@ -502,6 +525,40 @@ export default function OltOnuStatus() {
             </Stack>
           </Stack>
 
+          <Stack direction="row" spacing={1} sx={{ mb: 2 }}>
+            <TextField
+              select
+              label="Board"
+              value={selectedBoard}
+              onChange={(event) => {
+                setBoardFilter(event.target.value);
+                setPortFilter("");
+                setPage(0);
+              }}
+              size="small"
+              disabled={loading || boardOptions.length === 0}
+              sx={{ flex: { xs: 1, sm: "0 0 150px" } }}
+            >
+              <MenuItem value="">All boards</MenuItem>
+              {boardOptions.map((board) => <MenuItem key={board} value={board}>{board}</MenuItem>)}
+            </TextField>
+            <TextField
+              select
+              label="Port"
+              value={selectedPort}
+              onChange={(event) => {
+                setPortFilter(event.target.value);
+                setPage(0);
+              }}
+              size="small"
+              disabled={loading || portOptions.length === 0}
+              sx={{ flex: { xs: 1, sm: "0 0 150px" } }}
+            >
+              <MenuItem value="">All ports</MenuItem>
+              {portOptions.map((port) => <MenuItem key={port} value={port}>{port}</MenuItem>)}
+            </TextField>
+          </Stack>
+
           {!hasLoaded && !loading ? (
             <Box sx={{ textAlign: "center", color: "#64748b", py: 6 }}>
               <Typography sx={{ fontWeight: 800 }}>No scan loaded yet.</Typography>
@@ -534,13 +591,16 @@ export default function OltOnuStatus() {
                               <Typography sx={{ fontWeight: 900, wordBreak: "break-word" }}>
                                 {getOnuIdentifier(row)}
                               </Typography>
-                          <Typography sx={{ color: "#64748b", fontSize: "0.75rem", wordBreak: "break-word" }}>
-                            {row.technology || "-"} | {row.oltPort || row.ponPort || "-"}
-                          </Typography>
-                          <Typography sx={{ color: "#64748b", fontSize: "0.75rem", wordBreak: "break-word" }}>
-                            Name: {row.name || "-"}
-                          </Typography>
-                        </Box>
+                              <Typography sx={{ color: "#64748b", fontSize: "0.75rem", wordBreak: "break-word" }}>
+                                {row.location.technology || "-"} · Board {row.location.board || "-"} · Port {row.location.port || "-"}
+                              </Typography>
+                              <Typography sx={{ color: "#64748b", fontSize: "0.75rem", wordBreak: "break-word" }}>
+                                {row.oltPort || row.ponPort || "-"}
+                              </Typography>
+                              <Typography sx={{ color: "#64748b", fontSize: "0.75rem", wordBreak: "break-word" }}>
+                                Name: {row.name || "-"}
+                              </Typography>
+                            </Box>
                             <Chip size="small" label={row.status || "-"} color={statusColor(row.status)} />
                           </Stack>
                           <Typography sx={{ color: "#64748b", fontSize: "0.75rem", wordBreak: "break-word" }}>
@@ -566,7 +626,9 @@ export default function OltOnuStatus() {
                   <TableHead>
                     <TableRow>
                       <TableCell>Status</TableCell>
-                      <TableCell>Type</TableCell>
+                      <TableCell>PON Type</TableCell>
+                      <TableCell>Board</TableCell>
+                      <TableCell>Port</TableCell>
                       <TableCell>ONU Name</TableCell>
                       <TableCell>Identifier</TableCell>
                       <TableCell>SN / AuthInfo</TableCell>
@@ -581,7 +643,7 @@ export default function OltOnuStatus() {
                   <TableBody>
                     {searchedRows.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={11} align="center">
+                        <TableCell colSpan={13} align="center">
                           No OLT ONU records found.
                         </TableCell>
                       </TableRow>
@@ -596,7 +658,9 @@ export default function OltOnuStatus() {
                           <TableCell>
                             <Chip size="small" label={row.status || "-"} color={statusColor(row.status)} />
                           </TableCell>
-                          <TableCell sx={{ fontWeight: 800 }}>{row.technology || "-"}</TableCell>
+                          <TableCell sx={{ fontWeight: 800 }}>{row.location.technology || "-"}</TableCell>
+                          <TableCell>{row.location.board || "-"}</TableCell>
+                          <TableCell>{row.location.port || "-"}</TableCell>
                           <TableCell sx={{ fontWeight: 800 }}>{row.name || "-"}</TableCell>
                           <TableCell sx={{ fontWeight: 800 }}>{getOnuIdentifier(row)}</TableCell>
                           <TableCell sx={{ fontWeight: 800 }}>{row.authInfo || "-"}</TableCell>
