@@ -9,6 +9,7 @@
     "@mui/material": "^5.18.0",
     "@mui/x-data-grid": "^8.28.2",
     "@mui/x-date-pickers": "^6.20.2",
+    "@tesseract.js-data/eng": "1.0.0",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
@@ -30,7 +31,9 @@
     "web-vitals": "^2.1.4"
   },
   "scripts": {
+    "prestart": "node scripts/prepare-modem-ocr.js",
     "start": "react-scripts start",
+    "prebuild": "node scripts/prepare-modem-ocr.js",
     "build": "react-scripts build",
     "test": "react-scripts test",
     "eject": "react-scripts eject"

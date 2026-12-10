@@ -206,7 +206,7 @@ function ModemReceiving({ active }) {
                   onChange={(event) => setSerial(event.target.value)}
                   inputRef={receiveInput} autoComplete="off"
                   InputProps={{ readOnly: receiving }} inputProps={{ maxLength: 128 }}
-                  helperText="Scan the S/N barcode, or enter the serial number manually." />
+                  helperText="Enter the printed S/N or read it from a sticker photo." />
                 <Button type="button" variant="outlined" disabled={receiving}
                   onClick={() => setReadingPhoto(true)} sx={{ flexShrink: 0 }}>Read Modem Photo</Button>
               </Stack>
@@ -296,7 +296,7 @@ function ModemReceiving({ active }) {
         </CardContent>
       </Card>
       {active && readingPhoto && (
-        <ModemLabelPhoto onClose={() => setReadingPhoto(false)}
+        <ModemLabelPhoto cameraCapture onClose={() => setReadingPhoto(false)}
           onApply={(details) => {
             if (details.model) setModel(details.model);
             setSerial(details.serial);

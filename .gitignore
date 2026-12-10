@@ -10,6 +10,7 @@
 
 # production
 /build
+/public/modem-ocr/
 
 # misc
 .DS_Store
